@@ -24,11 +24,12 @@ describe('bot', () => {
   it('beats a player standing in the open, but not instantly', () => {
     const times: number[] = [];
     for (let run = 0; run < 4; run++) {
-      const sim = new Sim({ settings: { map: 'range', target: 10 }, names: ['You', 'Bot'] });
+      const sim = new Sim({ settings: { map: 'range', target: 10, bots: 0 }, names: ['You', 'Bot'] });
       const bot = new Bot(sim);
       toLive(sim, bot);
       place(sim, 0, -40, -40, Math.PI / 2);
       place(sim, 1, 40, -40, -Math.PI / 2 + 0.3);
+      (bot as unknown as { yaw: number }).yaw = -Math.PI / 2 + 0.3;
       const start = sim.time;
       for (let t = 0; t < 64 * 30 && sim.players[0].alive; t++) sim.step([idle(), bot.command()]);
       times.push(sim.players[0].alive ? Infinity : sim.time - start);
@@ -42,7 +43,7 @@ describe('bot', () => {
 
   it('walks to firing spots (or finds the player) on every map without falling off', () => {
     for (const map of ['skyscrapers', 'jungle', 'desert'] as const) {
-      const sim = new Sim({ settings: { map, target: 10 }, names: ['You', 'Bot'] });
+      const sim = new Sim({ settings: { map, target: 10, bots: 0 }, names: ['You', 'Bot'] });
       const bot = new Bot(sim);
       toLive(sim, bot);
       let held = false;
@@ -60,7 +61,7 @@ describe('bot', () => {
   }, 60_000);
 
   it('does not treat a ledge beside a ramp as walkable', async () => {
-    const sim = new Sim({ settings: { map: 'desert', target: 10 }, names: ['You', 'Bot'] });
+    const sim = new Sim({ settings: { map: 'desert', target: 10, bots: 0 }, names: ['You', 'Bot'] });
     const nav = new NavGraph(sim.physics, sim.map);
     // Top of the stair ramp of the east house (y 2.47) and the roof beside it (y 3.45).
     const top = nav.nearest({ x: 22, y: 2.47, z: 38 })!;

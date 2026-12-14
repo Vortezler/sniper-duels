@@ -25,11 +25,27 @@ export const PLAYER = {
   stepSpacing: 2.15,
 } as const;
 
+/** Slide: tap the slide key while running to drop low and skid. */
+export const SLIDE = {
+  /** Horizontal speed needed to start (most of a run). */
+  minSpeed: 4.6,
+  /** Speed at the start of the slide (at least). */
+  boost: 8.6,
+  /** Seconds a slide lasts at most, and from its start until the next is allowed. */
+  duration: 0.85,
+  cooldown: 1.6,
+  /** Deceleration while sliding (m/s²) and how fast the input turns the slide (rad/s at full input). */
+  friction: 6.5,
+  steer: 1.2,
+  /** The slide ends below this speed. */
+  endSpeed: 2.6,
+} as const;
+
 export const RIFLE = {
   muzzleVelocity: 300,
   gravity: 9.81,
   boltCycle: 1.3,
-  magazine: 5,
+  magazine: 3,
   reload: 2.5,
   /** Zoom factors for scope levels 0 (off), 1 and 2. */
   zooms: [1, 4, 8] as const,
@@ -55,6 +71,8 @@ export const ROUND = {
 
 export const TARGET_SCORES = [3, 5, 10] as const;
 export const DEFAULT_TARGET = 5;
+/** Bots a host can add. Slots in a match are capped at 32 (people and bots); see DECISIONS.md. */
+export const MAX_BOTS = 28;
 
 export const SOUND_SPEED = 343;
 export const NEAR_MISS_RADIUS = 3;

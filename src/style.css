@@ -51,6 +51,7 @@ legend { font-weight: 600; margin-bottom: 8px; color: var(--dim); text-transform
 
 .pause .settings { display: grid; gap: 10px; margin: 18px 0; }
 .pause label { display: grid; grid-template-columns: 150px 1fr 56px; align-items: center; gap: 10px; }
+.pause label.check { grid-template-columns: auto 1fr; justify-items: start; }
 .pause output { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .pause .controls { font-size: 13px; }
 
@@ -85,5 +86,15 @@ legend { font-weight: 600; margin-bottom: 8px; color: var(--dim); text-transform
 .hud-ammo-state { font-size: 14px; color: var(--dim); margin-top: 6px; min-height: 18px; text-transform: uppercase; letter-spacing: 0.08em; }
 .hud-status { position: absolute; top: 74px; left: 50%; transform: translateX(-50%); background: rgba(0, 0, 0, 0.6); padding: 6px 12px; border-radius: 6px; font-size: 14px; }
 .hud-damage { position: absolute; inset: 0; box-shadow: inset 0 0 160px rgba(200, 20, 10, 0.8); opacity: 0; }
+.hud-feed { position: absolute; top: 14px; right: 18px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 13px; }
+.hud-feed-line { background: rgba(0, 0, 0, 0.45); padding: 3px 8px; border-radius: 4px; }
+.hud-spectate { position: absolute; bottom: 90px; left: 50%; transform: translateX(-50%); font-size: 15px; color: var(--dim); }
+.setup-players { margin: 0 0 14px; color: var(--dim); }
+.stepper { display: flex; align-items: center; gap: 10px; }
+.stepper button { width: 34px; height: 34px; padding: 0; }
+.stepper output { min-width: 2.5em; text-align: center; font-size: 18px; font-variant-numeric: tabular-nums; }
+.results-table { margin: 0 0 16px; padding: 0; list-style: none; }
+.results-table li { display: flex; justify-content: space-between; gap: 24px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.results-table li.me { color: var(--accent); }
 .hud-replay { position: absolute; top: 18%; left: 50%; transform: translateX(-50%); font-size: 14px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--accent); }
 .scope { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }

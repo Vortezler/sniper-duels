@@ -15,6 +15,8 @@ export type DeathCause = 'head' | 'body' | 'fall';
 export interface Settings {
   map: MapChoice;
   target: number;
+  /** Computer players added to the match (on top of the people). */
+  bots: number;
 }
 
 /** One tick of player input. `zoom` is the requested scope level (0 off, 1 = 4x, 2 = 8x). */
@@ -29,6 +31,8 @@ export interface Command {
   zoom: number;
   fire?: FireRequest;
   reload?: boolean;
+  /** Slide key tapped this tick. */
+  slide?: boolean;
 }
 
 export interface FireRequest {
@@ -57,6 +61,9 @@ export interface PlayerView {
   reloadLeft: number;
   boltLeft: number;
   lastShot: number;
+  /** Seconds left in the current slide (0: not sliding) and until the next slide is allowed. */
+  slide: number;
+  slideCool: number;
 }
 
 export interface RoundView {
@@ -65,11 +72,11 @@ export interface RoundView {
   /** Seconds left in the current phase (live: until the draw). */
   left: number;
   map: MapId;
-  /** Which spawn player 0 uses this round (0 or 1). */
-  swap: number;
-  score: [number, number];
+  score: number[];
   target: number;
   choice: MapChoice;
+  /** Length of the live phase this round, in seconds. */
+  limit: number;
   winner: number;
   /** Short text for the result banner. */
   result: string;
@@ -78,7 +85,7 @@ export interface RoundView {
 export type GameEvent =
   | { id: number; kind: 'shot'; by: number; shot: number; o: Vec3; v: Vec3; t: number }
   | { id: number; kind: 'hit'; by: number; victim: number; head: boolean; pos: Vec3; hp: number }
-  | { id: number; kind: 'death'; by: number; victim: number; cause: DeathCause; path: Vec3[]; round: number }
+  | { id: number; kind: 'death'; by: number; victim: number; cause: DeathCause; path: Vec3[]; round: number; text: string }
   | { id: number; kind: 'impact'; pos: Vec3; normal: Vec3; mat: string };
 
 /** Distributes Omit over the event union. */

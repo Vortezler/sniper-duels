@@ -1,12 +1,12 @@
-// A computer opponent for the offline mode. It plays player 1 inside the host simulation and
-// only knows what a player could: it sees the other player when they are in its field of view
+// A computer player. It plays one slot inside the host simulation (free-for-all: everyone
+// else is an enemy) and only knows what a player could: it sees others in its field of view
 // with nothing solid or leafy in between (and takes a moment to notice them, longer far away,
 // crouched or in a ghillie suit), hears shots and nearby footsteps, and aims like a person:
 // a reaction delay, a first error that settles, and a little sway that never goes away.
 //
 // Between fights it walks to firing spots on its own side, watches the far side from there,
 // moves on every few seconds, and pushes forward if nothing happens for a while.
-import { DEG, DT, PLAYER, RIFLE, ROUND } from '../shared/constants';
+import { DEG, DT, PLAYER, RIFLE } from '../shared/constants';
 import type { Command, Vec3 } from '../shared/types';
 import { plantSight, type FiringSpot } from '../maps/types';
 import { CROUCH_SCALE, holdAngle, raySphere } from './ballistics';
@@ -79,12 +79,15 @@ export class Bot {
   private goal: FiringSpot | null = null;
   private progressAt = 0;
   private failures = 0;
+  /** Calls of pickSpot in a row that found no route (each tries two spots). */
+  private planTries = 0;
   private holdUntil = 0;
   private watch: Vec3[] = [];
   private watchIndex = 0;
   private watchUntil = 0;
-  // Knowledge of the player.
-  private awareness = 0;
+  // Knowledge of the others: how sure it is of each one, and who it is fighting.
+  private awareness: number[] = [];
+  private target = -1;
   private lastKnown: Vec3 | null = null;
   private lastSeenAt = -Infinity;
   private alertUntil = 0;
@@ -103,8 +106,11 @@ export class Bot {
 
   constructor(private sim: Sim, private readonly me = 1) {}
 
+  /** The player slot this bot drives. */
+  get slot() { return this.me; }
+
   private get self(): SimPlayer { return this.sim.players[this.me]; }
-  private get foe(): SimPlayer { return this.sim.players[1 - this.me]; }
+  private get foe(): SimPlayer | null { return this.target >= 0 ? this.sim.players[this.target] ?? null : null; }
 
   private nav() {
     let nav = navCache.get(this.sim.physics);
@@ -120,11 +126,12 @@ export class Bot {
     const sim = this.sim, m = sim.match, p = this.self;
     if (m.round !== this.round) this.reset();
     // Build the walking graph a little each tick (about a millisecond).
-    this.nav().warm(m.phase === 'countdown' ? 900 : 300);
+    this.nav().warmOnce(sim.tick, m.phase === 'countdown' ? 900 : 300);
     const cmd: Command = { seq: ++this.seq, moveX: 0, moveZ: 0, yaw: this.yaw, pitch: this.pitch, jump: false, crouch: false, zoom: 0 };
     if (!p.alive || m.phase === 'finished' || m.phase === 'result') return cmd;
     if (m.phase === 'countdown') {
-      if (this.state === 'idle') this.pickSpot();
+      // Plan late in the countdown, once the walking graph is mostly built.
+      if (this.state === 'idle' && m.timer < 1.2) this.pickSpot();
       return cmd;
     }
 
@@ -137,6 +144,13 @@ export class Bot {
     let lookAt: Vec3 | null = null;
     switch (this.state) {
       case 'engage': {
+        if (!this.foe?.alive) {
+          // Got them (or someone else did): look around again.
+          this.target = -1;
+          this.state = 'alert';
+          this.alertUntil = now + rand(1, 2);
+          break;
+        }
         const aim = this.aim(now);
         if (aim.fire) {
           cmd.fire = { id: p.lastShot + 1, yaw: this.yaw, pitch: this.pitch };
@@ -174,10 +188,12 @@ export class Bot {
         wantZoom = this.zoom;
         cmd.crouch = this.crouch;
         if (now > this.holdUntil) this.pickSpot();
-        if (p.ammo < 3 && now - this.lastSeenAt > 4) cmd.reload = true;
+        if (p.ammo < RIFLE.magazine && now - this.lastSeenAt > 4) cmd.reload = true;
         break;
       case 'move':
         move = this.follow(now, cmd);
+        // Under threat on open ground, slide now and then to get across faster and lower.
+        if (move && move.y === 1 && now - this.contactAt < 6 && Math.random() < 0.02) cmd.slide = true;
         break;
       default:
         this.pickSpot();
@@ -209,7 +225,8 @@ export class Bot {
     this.state = 'idle';
     this.path = [];
     this.goal = null;
-    this.awareness = 0;
+    this.awareness = this.sim.players.map(() => 0);
+    this.target = -1;
     this.lastKnown = null;
     this.lastSeenAt = -Infinity;
     this.contactAt = 0;
@@ -224,34 +241,38 @@ export class Bot {
     this.lastTargetPos = null;
   }
 
-  /** Which map side (spawn index) the bot plays this round. */
-  private side() {
-    return (this.me ^ this.sim.match.swap) as 0 | 1;
-  }
-
   /** Chooses the next firing spot and plans the walk there. */
   private pickSpot(away = false) {
     const map = this.sim.map, p = this.self, now = this.sim.time;
+    // Too many bots planning this tick: try again next tick (idle bots retry every tick).
+    if (!this.nav().allowRoute(this.sim.tick)) {
+      if (this.state === 'hold') this.holdUntil = now + DT;
+      else if (this.state !== 'move') this.state = 'idle';
+      return;
+    }
     const quiet = this.sim.match.phase === 'live' ? now - Math.max(this.contactAt, this.liveStart()) : 0;
-    const mine = map.firing.filter(f => f.side === this.side());
-    const theirs = map.firing.filter(f => f.side !== this.side());
-    let pool = quiet > BOT.pushFar ? theirs : quiet > BOT.pushMiddle ? [...mine, ...theirs] : mine;
-    if (!pool.length) pool = map.firing;
-    const scored = pool
+    // When nothing has happened for a while, head towards the action: the last place it heard
+    // someone, or the middle of the map.
+    const push = quiet > BOT.pushFar ? 2 : quiet > BOT.pushMiddle ? 1 : 0;
+    const focus = this.lastKnown ?? { x: 0, y: 0, z: 0 };
+    const scored = map.firing
       .filter(f => f !== this.goal)
       .map(f => {
         const d = Math.hypot(f.x - p.x, f.z - p.z);
         const fromThreat = this.lastKnown ? Math.hypot(f.x - this.lastKnown.x, f.z - this.lastKnown.z) : 60;
+        const toFocus = Math.hypot(f.x - focus.x, f.z - focus.z);
         // Prefer spots 15–60 m away; when getting away from a threat, prefer far from it.
-        const score = -Math.abs(d - 35) * 0.04 + (away ? fromThreat * 0.03 : 0) + Math.random() * 1.2;
+        const score = -Math.abs(d - 35) * 0.04 + (away ? fromThreat * 0.03 : 0) - push * toFocus * 0.03 + Math.random() * 1.2;
         return { f, score };
       })
       .sort((a, b) => b.score - a.score);
     const nav = this.nav();
     const start = nav.nearest(p);
-    for (const { f } of scored.slice(0, 6)) {
+    // Two searches per call at most; the next call (next tick) tries the next candidates.
+    const tries = scored.slice(this.planTries * 2, this.planTries * 2 + 2);
+    for (const { f } of tries) {
       const end = start && nav.nearest(f);
-      const path = start && end ? nav.route(start, end) : null;
+      const path = start && end ? nav.route(start, end, 12000) : null;
       // Skip spots that are a long way round (over the far side, say).
       if (path && this.length(path) <= Math.max(60, 2.2 * Math.hypot(f.x - p.x, f.z - p.z))) {
         this.goal = f;
@@ -259,10 +280,17 @@ export class Bot {
         this.step = 0;
         this.progressAt = now;
         this.state = 'move';
+        this.planTries = 0;
         return;
       }
     }
+    if (++this.planTries < 3 && this.state !== 'move') {
+      if (this.state === 'hold') this.holdUntil = now + DT;
+      else this.state = 'idle';
+      return;
+    }
     // Nowhere to go: stay and watch.
+    this.planTries = 0;
     this.startHold();
   }
 
@@ -274,7 +302,7 @@ export class Bot {
 
   private liveStart() {
     // The live timer counts down from the round limit.
-    return this.sim.time - (ROUND.limit - this.sim.match.timer);
+    return this.sim.time - (this.sim.match.limit - this.sim.match.timer);
   }
 
   private startHold() {
@@ -284,12 +312,18 @@ export class Bot {
     this.failures = 0;
     this.holdUntil = now + rand(BOT.hold[0], BOT.hold[1]);
     this.crouch = Math.random() < 0.35;
-    const enemy = 1 - this.side();
-    const candidates: Vec3[] = [
-      ...map.firing.filter(f => f.side === enemy),
-      ...map.high,
-      map.spawns[enemy],
-    ].map(v => ({ x: v.x, y: v.y + 1.3, z: v.z }));
+    const me = this.self;
+    const candidates: Vec3[] = [...map.firing, ...map.high]
+      .filter(v => Math.hypot(v.x - me.x, v.z - me.z) > 12)
+      .map(v => ({ x: v.x, y: v.y + 1.3, z: v.z }));
+    // Nothing marked on this map (or all close by): scan all round.
+    if (candidates.length < 3) {
+      const start = Math.random() * Math.PI * 2;
+      for (let k = 0; k < 6; k++) {
+        const yaw = start + (k * Math.PI) / 3;
+        candidates.push({ x: me.x + Math.sin(yaw) * 60, y: me.y + 1.5, z: me.z - Math.cos(yaw) * 60 });
+      }
+    }
     const open = candidates.filter(v => this.sim.physics.clear(eye, v) || Math.random() < 0.15);
     this.watch = (open.length ? open : candidates).sort(() => Math.random() - 0.5).slice(0, 5);
     this.watchIndex = 0;
@@ -383,74 +417,99 @@ export class Bot {
     return Math.hypot(v.x - this.self.x, v.z - this.self.z);
   }
 
-  /** Sight and noticing. */
+  /** Sight and noticing, for everyone else. Checked every other tick (staggered per bot). */
   private look(now: number) {
-    const p = this.self, f = this.foe;
-    if (!f.alive) { this.awareness = 0; return; }
-    const eye = eyeOf(p);
-    const { head, chest } = this.targetPoints(f);
-    const toT = { x: chest.x - eye.x, y: chest.y - eye.y, z: chest.z - eye.z };
-    const d = Math.hypot(toT.x, toT.y, toT.z);
-    const angle = Math.acos(Math.max(-1, Math.min(1,
-      (Math.sin(this.yaw) * Math.cos(this.pitch) * toT.x + Math.sin(this.pitch) * toT.y - Math.cos(this.yaw) * Math.cos(this.pitch) * toT.z) / d)));
-    const cone = p.zoom > 0 ? BOT.scopedFov : BOT.fov;
-    const visible = (d < 4 || angle < cone) && (this.canSee(eye, chest) || this.canSee(eye, head));
-    // Track the player's velocity while seen (for leading).
-    if (this.lastTargetPos) {
+    const p = this.self, players = this.sim.players;
+    const f = this.foe;
+    // Track the target's velocity every tick (for leading).
+    if (f && this.lastTargetPos) {
       const vx = (f.x - this.lastTargetPos.x) / DT, vz = (f.z - this.lastTargetPos.z) / DT;
       this.targetVel.x += (vx - this.targetVel.x) * 0.15;
       this.targetVel.z += (vz - this.targetVel.z) * 0.15;
     }
-    this.lastTargetPos = { x: f.x, y: f.y, z: f.z };
-    if (visible) {
-      let rate = BOT.spotRate / (1 + d / BOT.spotRange);
-      if (Math.hypot(f.vx, f.vz) > 1) rate *= 1.8;
-      if (f.crouch) rate *= 0.6;
-      if (this.sim.map.ghillie) rate *= 0.55;
-      if (p.zoom > 0) rate *= 2.2;
-      if (f.zoom > 0) {
-        // Scope glint when the player aims this way.
-        const back = { x: eye.x - eyeOf(f).x, y: eye.y - eyeOf(f).y, z: eye.z - eyeOf(f).z };
-        const bl = Math.hypot(back.x, back.y, back.z);
-        const fa = (Math.sin(f.yaw) * Math.cos(f.pitch) * back.x + Math.sin(f.pitch) * back.y - Math.cos(f.yaw) * Math.cos(f.pitch) * back.z) / bl;
-        if (fa > Math.cos(15 * DEG)) rate *= 2.5;
+    this.lastTargetPos = f ? { x: f.x, y: f.y, z: f.z } : null;
+    if ((this.sim.tick + this.me) % 2) return;
+    const dt = 2 * DT;
+    const eye = eyeOf(p);
+    const cone = p.zoom > 0 ? BOT.scopedFov : BOT.fov;
+    const fx = Math.sin(this.yaw) * Math.cos(this.pitch), fy = Math.sin(this.pitch), fz = -Math.cos(this.yaw) * Math.cos(this.pitch);
+    let best = -1, bestScore = -Infinity;
+    for (let i = 0; i < players.length; i++) {
+      const o = players[i];
+      if (i === this.me) continue;
+      if (!o.alive) { this.awareness[i] = 0; continue; }
+      const { head, chest } = this.targetPoints(o);
+      const tx = chest.x - eye.x, ty = chest.y - eye.y, tz = chest.z - eye.z;
+      const d = Math.hypot(tx, ty, tz);
+      const angle = Math.acos(Math.max(-1, Math.min(1, (fx * tx + fy * ty + fz * tz) / d)));
+      // Cheap tests first: in view (or right next to us), then a clear line.
+      const visible = (d < 4 || angle < cone) && d < 400 && (this.canSee(eye, chest) || this.canSee(eye, head));
+      let aw = this.awareness[i] ?? 0;
+      if (visible) {
+        let rate = BOT.spotRate / (1 + d / BOT.spotRange);
+        if (Math.hypot(o.vx, o.vz) > 1) rate *= 1.8;
+        if (o.crouch) rate *= 0.6;
+        if (this.sim.map.ghillie) rate *= 0.55;
+        if (p.zoom > 0) rate *= 2.2;
+        if (o.zoom > 0) {
+          // Scope glint when they aim this way.
+          const oe = eyeOf(o);
+          const back = { x: eye.x - oe.x, y: eye.y - oe.y, z: eye.z - oe.z };
+          const bl = Math.hypot(back.x, back.y, back.z);
+          const fa = (Math.sin(o.yaw) * Math.cos(o.pitch) * back.x + Math.sin(o.pitch) * back.y - Math.cos(o.yaw) * Math.cos(o.pitch) * back.z) / bl;
+          if (fa > Math.cos(15 * DEG)) rate *= 2.5;
+        }
+        if (angle > cone * 0.6) rate *= 0.5;
+        aw = Math.min(1.5, aw + rate * dt);
+        if (aw >= 1) {
+          if (i === this.target) this.lastSeenAt = now;
+          // The nearest one it is sure of is the one to fight.
+          const score = -d + (i === this.target ? 25 : 0);
+          if (score > bestScore) { bestScore = score; best = i; }
+        }
+      } else {
+        aw = Math.max(0, aw - 0.35 * dt);
       }
-      if (angle > cone * 0.6) rate *= 0.5;
-      this.awareness = Math.min(1.5, this.awareness + rate * DT);
-      if (this.awareness >= 1) {
-        this.lastSeenAt = now;
-        this.lastKnown = { x: f.x, y: f.y, z: f.z };
-        this.contactAt = now;
-        if (this.state !== 'engage') this.engage(now);
-      }
-    } else {
-      this.awareness = Math.max(0, this.awareness - 0.35 * DT);
+      this.awareness[i] = aw;
     }
+    if (best < 0) return;
+    const o = players[best];
+    this.lastKnown = { x: o.x, y: o.y, z: o.z };
+    this.contactAt = now;
+    // Switch only when not already fighting someone it can see.
+    if (this.state !== 'engage' || (best !== this.target && now - this.lastSeenAt > 0.8)) this.engage(now, best);
+    if (best === this.target) this.lastSeenAt = now;
   }
 
   /** Shots, near misses, footsteps and being hit. */
   private listen(now: number) {
-    const p = this.self, f = this.foe;
+    const p = this.self;
     for (const e of this.sim.events) {
       if (e.id <= this.seenEvent) continue;
       this.seenEvent = e.id;
       if (e.kind === 'shot' && e.by !== this.me) {
-        this.hearAt({ x: e.o.x + gauss() * BOT.hearing * 0.5, y: e.o.y - 1.5, z: e.o.z + gauss() * BOT.hearing * 0.5 }, now, 0.35);
+        // Louder when close; far shots only now and then turn its head.
+        const d = Math.hypot(e.o.x - p.x, e.o.z - p.z);
+        if (d < 150 || Math.random() < 0.3) {
+          this.hearAt({ x: e.o.x + gauss() * BOT.hearing * 0.5, y: e.o.y - 1.5, z: e.o.z + gauss() * BOT.hearing * 0.5 }, now, e.by, 0.35);
+        }
+      } else if (e.kind === 'hit' && e.victim === this.me) {
+        const shooter = this.sim.players[e.by];
+        if (shooter) this.hearAt({ x: shooter.x + gauss() * 3, y: shooter.y, z: shooter.z + gauss() * 3 }, now, e.by, 0.6);
       }
     }
-    if (p.hp < this.hp) {
-      this.hp = p.hp;
-      this.hearAt({ x: f.x + gauss() * 3, y: f.y, z: f.z + gauss() * 3 }, now, 0.6);
-    }
-    if (f.alive && f.ground && Math.hypot(f.vx, f.vz) > 2.5 && !f.crouch && this.flat(f) < BOT.footsteps) {
-      if (this.state !== 'engage' && (!this.lastKnown || now - this.contactAt > 2)) this.hearAt({ x: f.x, y: f.y, z: f.z }, now, 0.15);
-    }
+    if (p.hp < this.hp) this.hp = p.hp;
+    if (this.state === 'engage' || (this.lastKnown && now - this.contactAt < 2)) return;
+    this.sim.players.forEach((o, i) => {
+      if (i === this.me || !o.alive || !o.ground || o.crouch || Math.hypot(o.vx, o.vz) < 2.5 || this.flat(o) > BOT.footsteps) return;
+      this.hearAt({ x: o.x, y: o.y, z: o.z }, now, i, 0.15);
+    });
   }
 
-  private hearAt(where: Vec3, now: number, boost: number) {
+  private hearAt(where: Vec3, now: number, who: number, boost: number) {
     this.lastKnown = where;
     this.contactAt = now;
-    this.awareness = Math.min(0.95, this.awareness + boost);
+    this.awareness[who] = Math.min(0.95, (this.awareness[who] ?? 0) + boost);
     if (this.state !== 'engage') {
       this.state = 'alert';
       this.alertUntil = now + rand(3, 5);
@@ -459,7 +518,13 @@ export class Bot {
 
   // ------------------------------------------------------------- shooting
 
-  private engage(now: number) {
+  private engage(now: number, who: number) {
+    if (who !== this.target) {
+      this.target = who;
+      this.targetVel = { x: 0, z: 0 };
+      this.lastTargetPos = null;
+    }
+    this.lastSeenAt = now;
     this.state = 'engage';
     this.aimFrom = now + rand(BOT.reaction[0], BOT.reaction[1]);
     this.onTargetSince = 0;
@@ -470,7 +535,7 @@ export class Bot {
 
   /** Turns the sights onto the player and decides when to fire. */
   private aim(now: number): { fire: boolean; zoom: number } {
-    const p = this.self, f = this.foe;
+    const p = this.self, f = this.foe!;
     const eye = eyeOf(p);
     const pts = this.targetPoints(f);
     // Stand up if crouching hides the player.
@@ -501,7 +566,7 @@ export class Bot {
     this.turnTowardsAngles(wantYaw, wantPitch, p.zoom > 0 ? BOT.scopedTurn * 2 : BOT.turn);
     const off = Math.hypot(wrap(this.yaw - idealYaw) * Math.cos(idealPitch), this.pitch - idealPitch);
     const still = Math.hypot(p.vx, p.vz) < RIFLE.stillSpeed && p.ground;
-    const ready = this.sim.canFire(p) && still && (zoom === 0 || p.zoom > 0) && this.foe.alive && now - this.lastSeenAt < 0.2;
+    const ready = this.sim.canFire(p) && still && (zoom === 0 || p.zoom > 0) && f.alive && now - this.lastSeenAt < 0.25;
     if (!ready) { this.onTargetSince = 0; return { fire: false, zoom }; }
     if (!this.onTargetSince) this.onTargetSince = now;
     const within = Math.atan2(BOT.fireWithin * (this.head ? 0.6 : 1), d);

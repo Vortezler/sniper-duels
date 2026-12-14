@@ -1,7 +1,18 @@
-// WebRTC data channel between the two players, set up through Game Hub, with Game Hub's
-// Realtime relay as the fallback. Ported from Counter-Attack Web's src/hub/peer-match.ts
-// (MIT, see THIRD_PARTY.md) with the hub message types renamed to sniper-duels-*.
+// WebRTC data channels between the host and each guest, set up through Game Hub, with Game
+// Hub's Realtime relay as the fallback. Grown from Counter-Attack Web's src/hub/peer-match.ts
+// (MIT, see THIRD_PARTY.md), with the hub message types renamed to sniper-duels-* and one
+// link per guest (up to three).
+//
+// Hub → game (on the MessagePort): signal {from, message}, roster {members}, relay-open,
+// relay-wait, relay-packet {from, envelope}, ended, error.
+// Game → hub: signal {message}, relay-start, relay-packet {envelope}, exit.
+// `from` is the sender's member key, filled in by the hub, so it cannot be faked by a guest.
+//
+// Relay: the host has one lane that every guest reads and each guest has its own lane that
+// the host reads. The host's relay epoch is shared by all its relayed guests, so one host
+// packet reaches all of them.
 import { NET } from '../shared/constants';
+import type { Member } from './transport';
 
 interface Setup {
   kind: 'ready' | 'offer' | 'answer' | 'relay' | 'relay-ready';
@@ -13,97 +24,151 @@ interface Setup {
 
 export interface Launch {
   host: boolean;
-  hostName: string;
-  peerName: string;
+  self: string;
+  members: Member[];
 }
 
 const maxPacket = NET.maxPacket * 2;
+const uuid = () => crypto.randomUUID();
 
-export class PeerMatch {
-  private connection?: RTCPeerConnection;
-  private channel?: RTCDataChannel;
-  private remote = '';
-  private remoteOffer = '';
-  private epoch = crypto.randomUUID();
+/** One direct connection: host ↔ one guest. */
+class Link {
+  connection?: RTCPeerConnection;
+  channel?: RTCDataChannel;
+  /** Host side: the guest's epoch. Guest side: the host's offer epoch. */
+  remote = '';
+  /** Host side: this connection attempt's epoch. */
+  epoch = uuid();
+  opened = false;
+  openedEpoch = '';
+  relayActive = false;
+  /** Guest side: the host's relay epoch. Host side: set once the guest is told to use the relay. */
+  relayEpoch = '';
+  fallbackTimer = 0;
+  readonly remoteCandidates = new Set<string>();
+  constructor(readonly key: string) {}
+}
+
+export class PeerSession {
+  private links = new Map<string, Link>();
+  /** Guest side: our own epoch (the host addresses us by it). */
+  private epoch = uuid();
   private queue = Promise.resolve();
   private ended = false;
-  private opened = false;
-  private openedEpoch = '';
   private relayOpen = false;
   private relayRequested = false;
-  private relayEpoch = '';
-  private relayActive = false;
+  /** Host side: the relay epoch shared by every relayed guest. */
+  private hostRelayEpoch = '';
   private relayTimer = 0;
-  private fallbackTimer = 0;
   private timeout: number;
-  private readonly remoteCandidates = new Set<string>();
+  members: Member[];
 
   get relayed() {
-    return this.relayActive;
+    for (const l of this.links.values()) if (l.relayActive) return true;
+    return false;
   }
 
-  onPacket?: (packet: unknown) => void;
-  onOpen?: () => void;
+  /** Keys with an open link (direct or relay). */
+  readonly connected = new Set<string>();
+
+  onPacket?: (packet: unknown, from: string) => void;
+  onOpen?: (key: string) => void;
+  onDrop?: (key: string) => void;
+  onRoster?: () => void;
   onStatus?: (message: string) => void;
   onEnd?: (message: string) => void;
 
   constructor(private port: MessagePort, public readonly launch: Launch, private disableDirect = false) {
+    this.members = launch.members;
     this.timeout = window.setTimeout(() => {
-      this.onStatus?.('Still connecting. Make sure both players have opened the match.');
+      this.onStatus?.(launch.host ? '' : 'Still connecting. Make sure the host has opened the match.');
     }, 25000);
-    port.onmessage = ({ data }) => {
-      if (data?.type === 'ended') {
-        this.close();
-        this.onEnd?.(String(data.message || 'The lobby ended.').slice(0, 200));
-      } else if (data?.type === 'error') {
-        this.onStatus?.('Game Hub could not exchange connection details. Check the lobby tab.');
-      } else if (data?.type === 'relay-open') {
-        this.relayOpen = true;
-        clearTimeout(this.relayTimer);
-        this.negotiateRelay();
-      } else if (data?.type === 'relay-wait') {
-        this.relayOpen = false;
-        this.onStatus?.('Connecting through the Game Hub relay…');
-        clearTimeout(this.relayTimer);
-        this.relayTimer = window.setTimeout(() => {
-          if (!this.relayOpen && !this.ended) this.onStatus?.('The relay is unavailable. Return to the lobby and reopen the match.');
-        }, 12000);
-      } else if (data?.type === 'relay-packet' && this.relayActive && data.envelope?.epoch === this.relayEpoch) {
-        this.onPacket?.(data.envelope.packet);
-      } else if (data?.type === 'signal' && typeof data.message?.from === 'string') {
-        this.queue = this.queue.then(() => this.receive(data.message)).catch(() => {
-          if (this.launch.host) this.requestRelay(this.epoch);
-          else this.onStatus?.('Waiting for the host to try the Game Hub relay…');
-        });
+    port.onmessage = ({ data }) => this.fromHub(data);
+    if (!launch.host) {
+      this.links.set(this.hostKey, new Link(this.hostKey));
+      this.sendSetup({ kind: 'ready', from: this.epoch });
+    }
+  }
+
+  private get hostKey() {
+    return this.members[0]?.key ?? '';
+  }
+
+  private fromHub(data: { type?: string; [k: string]: unknown }) {
+    if (this.ended || !data) return;
+    if (data.type === 'ended') {
+      this.close();
+      this.onEnd?.(String(data.message || 'The lobby ended.').slice(0, 200));
+    } else if (data.type === 'error') {
+      this.onStatus?.('Game Hub could not exchange connection details. Check the lobby tab.');
+    } else if (data.type === 'roster' && Array.isArray(data.members)) {
+      const members = (data.members as Member[]).filter(m => typeof m?.key === 'string' && typeof m?.name === 'string')
+        .slice(0, 4).map(m => ({ key: m.key.slice(0, 64), name: m.name.slice(0, 24) }));
+      if (!members.length) return;
+      this.members = members;
+      // Drop links to guests who left.
+      for (const [key, link] of this.links) {
+        if (!members.some(m => m.key === key)) {
+          link.connection?.close();
+          this.links.delete(key);
+          this.connected.delete(key);
+        }
       }
-    };
-    if (!launch.host) this.sendSetup({ kind: 'ready', from: this.epoch });
+      this.onRoster?.();
+    } else if (data.type === 'relay-open') {
+      this.relayOpen = true;
+      clearTimeout(this.relayTimer);
+      for (const link of this.links.values()) this.negotiateRelay(link);
+    } else if (data.type === 'relay-wait') {
+      this.relayOpen = false;
+      if (!this.launch.host) this.onStatus?.('Connecting through the Game Hub relay…');
+      clearTimeout(this.relayTimer);
+      this.relayTimer = window.setTimeout(() => {
+        if (!this.relayOpen && !this.ended) this.onStatus?.('The relay is unavailable. Return to the lobby and reopen the match.');
+      }, 12000);
+    } else if (data.type === 'relay-packet' && typeof data.from === 'string') {
+      const link = this.links.get(data.from);
+      const envelope = data.envelope as { epoch?: string; packet?: unknown } | undefined;
+      const epoch = this.launch.host ? this.hostRelayEpoch : link?.relayEpoch;
+      if (link?.relayActive && epoch && envelope?.epoch === epoch) this.onPacket?.(envelope.packet, data.from);
+    } else if (data.type === 'signal' && typeof data.from === 'string') {
+      const message = data.message as Setup;
+      if (typeof message?.from !== 'string') return;
+      const from = data.from;
+      this.queue = this.queue.then(() => this.receive(message, from)).catch(() => {
+        const link = this.links.get(from);
+        if (this.launch.host && link) this.requestRelay(link);
+        else if (!this.launch.host) this.onStatus?.('Waiting for the host to try the Game Hub relay…');
+      });
+    }
   }
 
   private sendSetup(message: Setup) {
     if (!this.ended) this.port.postMessage({ type: 'signal', message });
   }
 
-  private makeConnection() {
-    this.connection?.close();
-    this.channel = undefined;
-    this.remoteCandidates.clear();
+  private makeConnection(link: Link) {
+    link.connection?.close();
+    link.channel = undefined;
+    link.remoteCandidates.clear();
     const pc = new RTCPeerConnection({
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }],
     });
-    this.connection = pc;
+    link.connection = pc;
     pc.onconnectionstatechange = () => {
-      if (this.connection !== pc || this.ended) return;
-      if (pc.connectionState === 'connected' && this.channel?.readyState === 'open') {
-        clearTimeout(this.fallbackTimer);
-        this.onStatus?.('');
+      if (link.connection !== pc || this.ended) return;
+      if (pc.connectionState === 'connected' && link.channel?.readyState === 'open') {
+        clearTimeout(link.fallbackTimer);
+        if (!this.launch.host) this.onStatus?.('');
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        this.onStatus?.('Peer connection interrupted. Waiting for the host…');
-        if (this.launch.host && this.opened) {
-          clearTimeout(this.fallbackTimer);
-          const epoch = this.epoch;
-          this.fallbackTimer = window.setTimeout(() => {
-            if (this.connection === pc && pc.connectionState !== 'connected') this.requestRelay(epoch);
+        if (!this.launch.host) this.onStatus?.('Peer connection interrupted. Waiting for the host…');
+        else if (link.opened) {
+          this.connected.delete(link.key);
+          this.onDrop?.(link.key);
+          clearTimeout(link.fallbackTimer);
+          const epoch = link.epoch;
+          link.fallbackTimer = window.setTimeout(() => {
+            if (link.connection === pc && link.epoch === epoch && pc.connectionState !== 'connected') this.requestRelay(link);
           }, 5000);
         }
       }
@@ -111,72 +176,80 @@ export class PeerMatch {
     return pc;
   }
 
-  private bindChannel(channel: RTCDataChannel) {
-    this.channel = channel;
+  private bindChannel(link: Link, channel: RTCDataChannel) {
+    link.channel = channel;
     channel.onopen = () => {
-      if (this.ended || this.channel !== channel || this.relayEpoch) return;
-      clearTimeout(this.fallbackTimer);
-      this.activate(this.launch.host ? this.epoch : this.remoteOffer);
+      if (this.ended || link.channel !== channel || link.relayActive) return;
+      clearTimeout(link.fallbackTimer);
+      this.activate(link, this.launch.host ? link.epoch : link.remote);
     };
     channel.onmessage = event => {
-      if (this.ended || this.relayActive || this.channel !== channel || typeof event.data !== 'string' || event.data.length > maxPacket) return;
+      if (this.ended || link.relayActive || link.channel !== channel || typeof event.data !== 'string' || event.data.length > maxPacket) return;
       let packet: unknown;
       try { packet = JSON.parse(event.data); } catch { return; }
-      this.onPacket?.(packet);
+      this.onPacket?.(packet, link.key);
     };
   }
 
-  private activate(epoch: string) {
+  private activate(link: Link, epoch: string) {
     clearTimeout(this.timeout);
-    this.onStatus?.('');
-    if (!this.opened || (!this.launch.host && this.openedEpoch !== epoch)) {
-      this.opened = true;
-      this.openedEpoch = epoch;
-      this.onOpen?.();
-    }
+    if (!this.launch.host) this.onStatus?.('');
+    const fresh = !link.opened || link.openedEpoch !== epoch;
+    link.opened = true;
+    link.openedEpoch = epoch;
+    this.connected.add(link.key);
+    if (fresh) this.onOpen?.(link.key);
   }
 
-  private requestRelay(epoch: string) {
-    if (this.ended || this.relayEpoch === epoch) return;
-    clearTimeout(this.fallbackTimer);
-    this.relayEpoch = epoch;
-    this.relayActive = false;
-    this.connection?.close();
-    this.connection = undefined;
-    this.channel = undefined;
-    this.onStatus?.('Connecting through the Game Hub relay…');
+  /** Host: move one guest to the relay. Guest: follow the host there. */
+  private requestRelay(link: Link, hostEpoch?: string) {
+    if (this.ended) return;
+    if (this.launch.host) {
+      if (link.relayEpoch && link.relayEpoch === this.hostRelayEpoch) return;
+      this.hostRelayEpoch ||= uuid();
+      link.relayEpoch = this.hostRelayEpoch;
+    } else {
+      if (!hostEpoch || link.relayEpoch === hostEpoch) return;
+      link.relayEpoch = hostEpoch;
+      this.onStatus?.('Connecting through the Game Hub relay…');
+    }
+    clearTimeout(link.fallbackTimer);
+    link.relayActive = false;
+    link.connection?.close();
+    link.connection = undefined;
+    link.channel = undefined;
     clearTimeout(this.timeout);
     if (!this.relayRequested) {
       this.relayRequested = true;
       this.port.postMessage({ type: 'relay-start' });
     }
-    this.negotiateRelay();
+    this.negotiateRelay(link);
   }
 
-  private negotiateRelay() {
-    if (this.ended || !this.relayOpen || !this.relayEpoch) return;
+  private negotiateRelay(link: Link) {
+    if (this.ended || !this.relayOpen || !link.relayEpoch) return;
     if (this.launch.host) {
-      this.sendSetup({ kind: 'relay', from: this.relayEpoch, to: this.remote });
+      if (link.remote) this.sendSetup({ kind: 'relay', from: link.relayEpoch, to: link.remote });
     } else {
-      this.sendSetup({ kind: 'relay-ready', from: this.epoch, to: this.relayEpoch });
-      this.relayActive = true;
-      this.activate(this.relayEpoch);
+      this.sendSetup({ kind: 'relay-ready', from: this.epoch, to: link.relayEpoch });
+      link.relayActive = true;
+      this.activate(link, link.relayEpoch);
     }
   }
 
-  private async sendDescription(pc: RTCPeerConnection, kind: 'offer' | 'answer', from: string, to: string) {
+  private async sendDescription(link: Link, pc: RTCPeerConnection, kind: 'offer' | 'answer', from: string, to: string) {
     const description = kind === 'offer' ? await pc.createOffer() : await pc.createAnswer();
-    if (this.connection !== pc || this.ended) return;
+    if (link.connection !== pc || this.ended) return;
     const candidates: RTCIceCandidateInit[] = [];
     let published = false;
     let flushTimer = 0;
     const publish = () => {
       flushTimer = 0;
-      if (!published || this.connection !== pc || this.ended) return;
+      if (!published || link.connection !== pc || this.ended) return;
       this.sendSetup({ kind, from, to, sdp: pc.localDescription?.sdp ?? description.sdp, candidates });
     };
     pc.onicecandidate = ({ candidate }) => {
-      if (!candidate || this.connection !== pc || candidates.length >= 24) return;
+      if (!candidate || link.connection !== pc || candidates.length >= 24) return;
       candidates.push(candidate.toJSON());
       if (!flushTimer) flushTimer = window.setTimeout(publish, 100);
     };
@@ -186,76 +259,94 @@ export class PeerMatch {
     publish();
   }
 
-  private async addCandidates(pc: RTCPeerConnection, message: Setup) {
+  private async addCandidates(link: Link, pc: RTCPeerConnection, message: Setup) {
     if (!Array.isArray(message.candidates)) return;
     for (const candidate of message.candidates.slice(0, 24)) {
-      if (this.connection !== pc || this.ended) return;
+      if (link.connection !== pc || this.ended) return;
       if (!candidate || typeof candidate.candidate !== 'string' || candidate.candidate.length > 1024) continue;
       const key = candidate.candidate;
-      if (this.remoteCandidates.has(key) || pc.remoteDescription?.sdp.includes(key)) continue;
-      this.remoteCandidates.add(key);
+      if (link.remoteCandidates.has(key) || pc.remoteDescription?.sdp.includes(key)) continue;
+      link.remoteCandidates.add(key);
       try { await pc.addIceCandidate(candidate); } catch { /* unusable candidate */ }
     }
   }
 
-  private async receive(message: Setup) {
+  private async receive(message: Setup, from: string) {
     if (this.ended) return;
     if (this.launch.host) {
-      if (message.from !== this.remote) {
+      if (from === this.hostKey || !this.members.some(m => m.key === from)) return;
+      let link = this.links.get(from);
+      if (!link) { link = new Link(from); this.links.set(from, link); }
+      if (message.from !== link.remote) {
+        // A guest (re)announcing itself: start a fresh connection to it.
         if (message.kind !== 'ready' && message.kind !== 'answer' && message.kind !== 'relay-ready') return;
-        this.remote = message.from;
-        this.epoch = crypto.randomUUID();
-        this.relayEpoch = '';
-        this.relayActive = false;
-        clearTimeout(this.fallbackTimer);
-        const epoch = this.epoch;
+        link.remote = message.from;
+        link.epoch = uuid();
+        link.relayEpoch = '';
+        link.relayActive = false;
+        clearTimeout(link.fallbackTimer);
         if (this.disableDirect) {
-          this.requestRelay(epoch);
+          this.requestRelay(link);
           return;
         }
-        this.fallbackTimer = window.setTimeout(() => this.requestRelay(epoch), 18000);
-        const pc = this.makeConnection();
-        this.bindChannel(pc.createDataChannel('match'));
-        await this.sendDescription(pc, 'offer', epoch, message.from);
-      } else if (message.kind === 'relay-ready' && message.to === this.relayEpoch && this.relayOpen) {
-        this.relayActive = true;
-        this.activate(this.relayEpoch);
-      } else if (message.kind === 'answer' && message.to === this.epoch && message.sdp && this.connection) {
-        const pc = this.connection;
+        const target = link, epoch = link.epoch;
+        link.fallbackTimer = window.setTimeout(() => { if (target.epoch === epoch) this.requestRelay(target); }, 18000);
+        const pc = this.makeConnection(link);
+        this.bindChannel(link, pc.createDataChannel('match'));
+        await this.sendDescription(link, pc, 'offer', epoch, message.from);
+      } else if (message.kind === 'relay-ready' && message.to === this.hostRelayEpoch && link.relayEpoch === this.hostRelayEpoch && this.relayOpen) {
+        link.relayActive = true;
+        this.activate(link, link.relayEpoch);
+      } else if (message.kind === 'answer' && message.to === link.epoch && message.sdp && link.connection) {
+        const pc = link.connection;
         if (pc.signalingState === 'have-local-offer') await pc.setRemoteDescription({ type: 'answer', sdp: message.sdp });
-        await this.addCandidates(pc, message);
+        await this.addCandidates(link, pc, message);
       }
-    } else if (message.kind === 'relay' && message.to === this.epoch) {
-      this.requestRelay(message.from);
-    } else if (message.kind === 'offer' && message.to === this.epoch && message.sdp) {
-      if (this.remoteOffer === message.from) {
-        if (this.connection) await this.addCandidates(this.connection, message);
+      return;
+    }
+    // Guest: only the host talks to us, and only messages addressed to our epoch count.
+    const link = this.links.get(this.hostKey);
+    if (from !== this.hostKey || !link || message.to !== this.epoch) return;
+    if (message.kind === 'relay') {
+      this.requestRelay(link, message.from);
+    } else if (message.kind === 'offer' && message.sdp) {
+      if (link.remote === message.from) {
+        if (link.connection) await this.addCandidates(link, link.connection, message);
         return;
       }
-      this.remoteOffer = message.from;
-      this.relayEpoch = '';
-      this.relayActive = false;
-      const pc = this.makeConnection();
+      link.remote = message.from;
+      link.relayEpoch = '';
+      link.relayActive = false;
+      const pc = this.makeConnection(link);
       pc.ondatachannel = ({ channel }) => {
-        if (this.connection === pc && channel.label === 'match') this.bindChannel(channel);
+        if (link.connection === pc && channel.label === 'match') this.bindChannel(link, channel);
         else channel.close();
       };
       await pc.setRemoteDescription({ type: 'offer', sdp: message.sdp });
-      await this.addCandidates(pc, message);
-      await this.sendDescription(pc, 'answer', this.epoch, message.from);
+      await this.addCandidates(link, pc, message);
+      await this.sendDescription(link, pc, 'answer', this.epoch, message.from);
     }
   }
 
   send(packet: object) {
-    if (this.relayActive && this.relayOpen) {
-      this.port.postMessage({ type: 'relay-packet', envelope: { epoch: this.relayEpoch, packet } });
-      return;
+    let data = '';
+    let relayed = false;
+    for (const link of this.links.values()) {
+      if (link.relayActive) {
+        relayed = true;
+        continue;
+      }
+      const channel = link.channel;
+      if (channel?.readyState !== 'open' || channel.bufferedAmount > maxPacket) continue;
+      data ||= JSON.stringify(packet);
+      if (data.length <= maxPacket) {
+        try { channel.send(data); } catch { /* closed during delivery */ }
+      }
     }
-    const channel = this.channel;
-    if (channel?.readyState !== 'open' || channel.bufferedAmount > maxPacket) return;
-    const data = JSON.stringify(packet);
-    if (data.length <= maxPacket) {
-      try { channel.send(data); } catch { /* closed during delivery */ }
+    if (relayed && this.relayOpen) {
+      const epoch = this.launch.host ? this.hostRelayEpoch : this.links.get(this.hostKey)?.relayEpoch;
+      // One relay packet reaches every relayed guest (they all read the host lane).
+      if (epoch) this.port.postMessage({ type: 'relay-packet', envelope: { epoch, packet } });
     }
   }
 
@@ -263,10 +354,12 @@ export class PeerMatch {
     if (this.ended) return;
     this.ended = true;
     clearTimeout(this.timeout);
-    clearTimeout(this.fallbackTimer);
     clearTimeout(this.relayTimer);
     if (leave) this.port.postMessage({ type: 'exit' });
-    this.connection?.close();
+    for (const link of this.links.values()) {
+      clearTimeout(link.fallbackTimer);
+      link.connection?.close();
+    }
     this.port.close();
   }
 }

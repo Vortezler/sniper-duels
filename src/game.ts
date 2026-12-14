@@ -1,9 +1,11 @@
 // One match session in the page: rendering, input, and either the authoritative host
-// simulation or the guest's prediction and interpolation.
+// simulation (with any bots) or a guest's prediction and interpolation. Free-for-all: slot 0
+// is the host, then the other people, then bots.
 import * as THREE from 'three';
-import { DEG, DT, FOOTSTEP_RANGE, NEAR_MISS_RADIUS, NET, PLAYER, RIFLE, ROUND, TICK_RATE } from './shared/constants';
+import { DEG, DT, FOOTSTEP_RANGE, MAX_BOTS, NEAR_MISS_RADIUS, NET, PLAYER, RIFLE, ROUND, TICK_RATE } from './shared/constants';
 import type { Command, GameEvent, MapId, PlayerView, RoundView, Settings, Vec3 } from './shared/types';
 import type { Transport } from './net/transport';
+import { LOCAL_HUBS } from './net/hub';
 import { decodeCommands, decodeSnapshot, encodeCommands, encodeSnapshot, packetFits, type Snapshot } from './net/protocol';
 import { getMap } from './maps';
 import type { MapDef } from './maps/types';
@@ -28,7 +30,21 @@ const r5 = (n: number) => Math.round(n * 100000) / 100000;
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 interface Replay { path: Vec3[]; length: number; round: number; by: number; victim: number; }
-interface Buffered { t: number; players: [PlayerView, PlayerView]; }
+interface Buffered { t: number; players: PlayerView[]; }
+
+/** What the host keeps for each guest. */
+interface GuestState {
+  key: string;
+  slot: number;
+  queue: Command[];
+  last: Command | null;
+  seq: number;
+  fires: { id: number; yaw: number; pitch: number; seq: number }[];
+  fireSeen: number;
+  ack: number;
+  rtt: number;
+  lastPacket: number;
+}
 
 export interface GameOptions {
   transport: Transport;
@@ -40,8 +56,8 @@ export class Game {
   readonly root: HTMLElement;
   private transport: Transport;
   private readonly host: boolean;
-  private readonly me: number;
-  private readonly foe: number;
+  /** This page's slot (the host is 0; a guest learns it from the snapshots, -1 until then). */
+  private me: number;
   private dev: boolean;
 
   // Rendering.
@@ -51,7 +67,7 @@ export class Game {
   private mapScene: MapScene | null = null;
   private mapId: MapId | null = null;
   private map: MapDef | null = null;
-  private models: [PlayerModel | null, PlayerModel | null] = [null, null];
+  private models: PlayerModel[] = [];
   private view: ViewModel | null = null;
   private glint: Glint;
   private effects: Effects;
@@ -75,30 +91,29 @@ export class Game {
   private crackedTracers = new WeakSet<Tracer>();
 
   // Shared view state.
-  private names: [string, string];
+  private names: string[];
   private round: RoundView | null = null;
   private replay: Replay | null = null;
   private lastPhase = '';
   private lastCountdown = -1;
-  private stepDist = [0, 0];
-  private lastPos: Vec3[] = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  private stepDist: number[] = [];
+  private lastPos: Vec3[] = [];
+  /** Kill feed: newest last. */
+  private feed: { text: string; at: number }[] = [];
+  /** Whom a dead player watches. */
+  private watching = -1;
+  private killer = -1;
 
   // Host.
   private sim: Sim | null = null;
-  /** Offline play: the computer player in seat 1. */
-  private bot: Bot | null = null;
+  /** Computer players, each driving its own slot. */
+  private bots: Bot[] = [];
+  /** Per slot: the guest's key ('' for the host and bots). */
+  private keys: string[] = [];
+  private guests = new Map<string, GuestState>();
   private prev: Vec3[] = [];
-  private guestQueue: Command[] = [];
-  private guestLast: Command | null = null;
-  private guestSeq = -1;
-  private guestFires: { id: number; yaw: number; pitch: number; seq: number }[] = [];
-  private guestFireSeen = 0;
-  private guestAck = 0;
-  private guestEcho = 0;
-  private guestEchoAt = 0;
   private rtt = 0.1;
   private lobbyTimer = 0;
-  private lastGuestPacket = 0;
 
   // Guest.
   private local: SimPlayer | null = null;
@@ -130,10 +145,9 @@ export class Game {
   constructor(parent: HTMLElement, private opts: GameOptions) {
     this.transport = opts.transport;
     this.host = opts.transport.host;
-    this.me = this.host ? 0 : 1;
-    this.foe = 1 - this.me;
+    this.me = this.host ? 0 : -1;
     this.dev = opts.dev;
-    this.names = [...opts.transport.names] as [string, string];
+    this.names = opts.transport.members.map(m => m.name);
     this.prefs = loadPrefs();
     this.audio.setVolume(this.prefs.volume);
 
@@ -157,7 +171,8 @@ export class Game {
     this.input = new Input(this.renderer.domElement);
     this.hud = new Hud(this.root);
     this.scope = new ScopeOverlay(this.root);
-    this.setup = new SetupPanel(this.root, this.host, this.names[0], this.dev);
+    this.setup = new SetupPanel(this.root, this.host, this.names[0] ?? 'the host', this.dev, !!this.transport.offline);
+    this.setup.setPlayers(this.names);
     this.setup.onStart = settings => this.startMatch(settings);
     this.results = new ResultsPanel(this.root, this.host, this.transport.exitUrl, this.transport.exitLabel);
     this.results.onAgain = () => this.sim && this.startMatch(this.sim.match.settings);
@@ -167,7 +182,11 @@ export class Game {
     this.pause.hidden = true;
     this.pause.onResume = () => this.capture();
     this.pause.onLeave = () => this.leave();
-    this.pause.onChange = p => { this.prefs = p; this.audio.setVolume(p.volume); };
+    this.pause.onChange = p => {
+      this.prefs = p;
+      this.audio.setVolume(p.volume);
+      if (!p.fullscreen) this.input.exitFullscreen();
+    };
     this.renderer.domElement.addEventListener('click', () => this.capture());
     this.input.onLockChange = locked => {
       this.pause.hidden = locked || !this.inMatch();
@@ -182,10 +201,11 @@ export class Game {
     new ResizeObserver(resize).observe(this.root);
     resize();
 
-    this.transport.onPacket = p => this.receive(p);
+    this.transport.onPacket = (p, from) => this.receive(p, from);
     this.transport.onStatus = m => this.hud.setStatus(m);
     this.transport.onEnd = m => this.end(m);
-    this.transport.onOpen = () => this.connected();
+    this.transport.onOpen = key => this.connected(key);
+    this.transport.onRoster = () => this.rosterChanged();
 
     void loadRifle(opts.base).then(() => {
       if (!this.view) this.view = new ViewModel(this.camera);
@@ -198,7 +218,28 @@ export class Game {
     this.worker.postMessage('start');
     this.frame = requestAnimationFrame(this.render);
     if (this.dev) (window as unknown as { __sniper: Game }).__sniper = this;
-    this.hud.setStatus('Connecting to the other player…');
+    if (this.dev && window.parent !== window) {
+      // Dev builds inside the local fake hub: let that page call the test hooks (it cannot
+      // script a cross-origin frame directly).
+      window.addEventListener('message', event => {
+        const d = event.data;
+        if (!LOCAL_HUBS.includes(event.origin) || d?.type !== 'sniper-debug' || typeof d.call !== 'string') return;
+        const hooks: Record<string, (...a: never[]) => unknown> = {
+          state: () => this.debugState(), shoot: (part: 'head' | 'body', who: number) => this.debugShootAt(part, who),
+          teleport: (i: number, x: number, y: number, z: number) => this.debugTeleport(i, x, y, z),
+          start: (settings: Settings) => this.startMatch(settings), leave: () => this.leave(),
+        };
+        let result: unknown;
+        try {
+          const raw = hooks[d.call]?.(...((d.args ?? []) as never[]));
+          result = JSON.parse(JSON.stringify(raw ?? null, (k, v) => (k === 'body' ? undefined : v)));
+        } catch (error) {
+          result = { error: String(error) };
+        }
+        (event.source as Window | null)?.postMessage({ type: 'sniper-debug-result', id: d.id, result }, event.origin);
+      });
+    }
+    this.hud.setStatus(this.host ? '' : 'Connecting to the host…');
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -209,34 +250,76 @@ export class Game {
 
   private capture() {
     this.audio.resume();
-    if (this.inMatch()) void this.input.lock();
+    if (!this.inMatch()) return;
+    // Both requests start inside the same click; full screen also locks Ctrl+W and friends.
+    if (this.prefs.fullscreen) void this.input.fullscreen(this.root);
+    void this.input.lock();
   }
 
-  private connected() {
+  private connected(key: string) {
     this.hud.setStatus('');
-    this.names = [...this.transport.names] as [string, string];
-    if (this.sim) this.sim.names = this.names;
-    this.setup.setHostName(this.names[0]);
-    if (this.host && !this.sim) this.sendLobby();
-    if (!this.host) {
+    if (!this.sim) {
+      this.names = this.transport.members.map(m => m.name);
+      this.setup.setPlayers(this.names);
+    }
+    this.setup.setHostName(this.transport.members[0]?.name ?? 'the host');
+    if (this.host) {
+      // A guest (re)connected: it plays from the next round if it was sitting out.
+      const slot = this.keys.indexOf(key);
+      if (this.sim && slot > 0) this.sim.join(slot);
+      const g = this.guests.get(key);
+      if (g) { g.queue = []; g.seq = -1; g.last = null; }
+      if (!this.sim) this.sendLobby();
+    } else {
       // A fresh connection (or reconnect after a reload): accept the host's current state.
       this.matchId = -1;
       this.lastEvent = 0;
     }
   }
 
+  /** Someone left the match for good (or the member list changed). */
+  private rosterChanged() {
+    const members = this.transport.members;
+    if (!this.sim) {
+      this.names = members.map(m => m.name);
+      this.setup.setPlayers(this.names);
+      if (this.host) this.sendLobby();
+      return;
+    }
+    if (!this.host) return;
+    this.keys.forEach((key, slot) => {
+      if (key && !members.some(m => m.key === key)) {
+        this.sim!.leave(slot);
+        this.guests.delete(key);
+        this.feed.push({ text: `${this.names[slot]} left`, at: performance.now() });
+      }
+    });
+  }
+
   private startMatch(settings: Settings) {
     if (!this.host) return;
-    if (this.sim) this.sim.restart(settings);
-    else {
-      this.sim = new Sim({ settings, names: this.names });
-      this.sim.onEvent = e => this.handleEvent(e);
-    }
-    this.bot = this.transport.offline ? new Bot(this.sim) : null;
-    this.guestQueue = [];
-    this.guestLast = null;
-    this.guestFires = [];
+    const people = this.transport.members;
+    const bots = Math.max(this.transport.offline ? 1 : 0, Math.min(MAX_BOTS, Math.floor(settings.bots) || 0));
+    settings = { ...settings, bots };
+    this.names = [...people.map(m => m.name), ...Array.from({ length: bots }, (_, i) => `Bot ${i + 1}`)];
+    this.keys = [...people.map((m, i) => (i === 0 ? '' : m.key)), ...Array(bots).fill('')];
+    // People not connected yet sit out until they are.
+    const absent = this.keys.map((k, i) => (k && !this.transport.connected.has(k) ? i : -1)).filter(i => i > 0);
+    this.sim?.free();
+    this.sim = new Sim({ settings, names: this.names, absent });
+    this.sim.onEvent = e => this.handleEvent(e);
+    this.bots = this.names.map((_, i) => i).filter(i => i >= people.length).map(i => new Bot(this.sim!, i));
+    const old = this.guests;
+    this.guests = new Map();
+    this.keys.forEach((key, slot) => {
+      if (!key) return;
+      this.guests.set(key, { key, slot, queue: [], last: null, seq: -1, fires: [], fireSeen: 0, ack: 0,
+        rtt: old.get(key)?.rtt ?? 0.1, lastPacket: 0 });
+    });
+    this.models = [];
+    this.rebuildModels();
     this.replay = null;
+    this.feed = [];
     this.results.hide();
     this.setup.hidden = true;
     this.effects.clear();
@@ -247,8 +330,10 @@ export class Game {
   private toSetup() {
     this.sim?.free();
     this.sim = null;
-    this.bot = null;
+    this.bots = [];
     this.round = null;
+    this.names = this.transport.members.map(m => m.name);
+    this.setup.setPlayers(this.names);
     this.results.hide();
     this.setup.hidden = false;
     this.input.unlock();
@@ -264,6 +349,7 @@ export class Game {
     if (this.ended) return;
     this.ended = true;
     this.input.unlock();
+    this.input.exitFullscreen();
     this.worker.postMessage('stop');
     this.pause.hidden = true;
     this.setup.hidden = true;
@@ -319,17 +405,19 @@ export class Game {
     if (!this.host) {
       this.physics?.free();
       this.physics = new PhysicsWorld(this.map);
-      this.local = blankPlayer(this.physics.createBody({ x: 0, y: 0, z: 0 }), this.names[this.me]);
+      this.local = blankPlayer(this.physics.createBody({ x: 0, y: 0, z: 0 }), this.names[this.me] ?? '');
     }
     this.rebuildModels();
   }
 
   private rebuildModels() {
     if (!this.map) return;
-    for (const m of this.models) { if (m) { this.scene.remove(m.root); m.dispose(); } }
+    for (const m of this.models) { this.scene.remove(m.root); m.dispose(); }
     const colors = this.map.ghillie ? this.map.ghillieColors ?? [0x3f5f2a, 0x55703a, 0x2f4421] : null;
-    this.models = [new PlayerModel(colors), new PlayerModel(colors)];
-    for (const m of this.models) this.scene.add(m!.root);
+    this.models = this.names.map(() => new PlayerModel(colors));
+    for (const m of this.models) this.scene.add(m.root);
+    this.stepDist = this.names.map(() => 0);
+    this.lastPos = this.names.map(() => ({ x: 0, y: 0, z: 0 }));
   }
 
   // ---------------------------------------------------------------- clock
@@ -353,6 +441,10 @@ export class Game {
       seq: ++this.seq, moveX: this.input.moveX, moveZ: this.input.moveZ, yaw: r5(this.yaw), pitch: r5(this.pitch),
       jump: this.input.jump, crouch: this.input.crouch, zoom: this.wantZoom,
     };
+    if (this.input.slidePressed) {
+      this.input.slidePressed = false;
+      cmd.slide = true;
+    }
     if (this.input.reloadPressed) {
       this.input.reloadPressed = false;
       if (alive) { cmd.reload = true; this.wantZoom = 0; cmd.zoom = 0; }
@@ -369,47 +461,48 @@ export class Game {
       return;
     }
     const me = sim.players[0];
+    const cmds: (Command | null)[] = sim.players.map(() => null);
     const cmd = this.command(me.alive);
     if (this.input.firePressed) {
       this.input.firePressed = false;
       if (sim.canFire(me)) cmd.fire = { id: me.lastShot + 1, yaw: cmd.yaw, pitch: cmd.pitch };
     }
-    if (this.bot) {
-      this.prev = sim.players.map(p => ({ x: p.x, y: p.y, z: p.z }));
-      this.stepHost(sim, cmd, this.bot.command());
-      return;
-    }
+    cmds[0] = cmd;
+    for (const bot of this.bots) cmds[bot.slot] = bot.command();
     // Guest input: one queued command per tick; hold the last one if none arrived.
-    let guest: Command | null = null;
     const depth = this.transport.relayed ? NET.commandTicksRelay + 3 : 3;
-    while (this.guestQueue.length > depth * 3) this.guestQueue.shift();
-    if (this.guestQueue.length) {
-      guest = this.guestQueue.shift()!;
-      this.guestLast = guest;
-      this.guestSeq = guest.seq;
-    } else if (this.guestLast) {
-      guest = { ...this.guestLast, fire: undefined, reload: false };
+    for (const g of this.guests.values()) {
+      while (g.queue.length > depth * 3) g.queue.shift();
+      let guest: Command | null = null;
+      if (g.queue.length) {
+        guest = g.queue.shift()!;
+        g.last = guest;
+        g.seq = guest.seq;
+      } else if (g.last) {
+        guest = { ...g.last, fire: undefined, reload: false, slide: false };
+      }
+      // Fires ride separately so a lost packet cannot drop one; fire at the command they went with.
+      const due = g.fires.filter(f => f.seq <= g.seq);
+      if (due.length && guest) {
+        const f = due[0];
+        guest = { ...guest, fire: { id: f.id, yaw: f.yaw, pitch: f.pitch } };
+        g.fires = g.fires.filter(x => x !== f);
+        g.fireSeen = Math.max(g.fireSeen, f.id);
+      }
+      const rewind = Math.min(NET.lagCompCap, g.rtt + this.interpDelay());
+      sim.rewind[g.slot] = Math.round(rewind * TICK_RATE);
+      cmds[g.slot] = guest;
     }
-    // Fires ride separately so a lost packet cannot drop one; fire at the command they went with.
-    const due = this.guestFires.filter(f => f.seq <= this.guestSeq);
-    if (due.length && guest) {
-      const f = due[0];
-      guest = { ...guest, fire: { id: f.id, yaw: f.yaw, pitch: f.pitch } };
-      this.guestFires = this.guestFires.filter(x => x !== f);
-      this.guestFireSeen = Math.max(this.guestFireSeen, f.id);
-    }
-    const rewind = Math.min(NET.lagCompCap, this.rtt + this.interpDelay());
-    sim.rewind[1] = Math.round(rewind * TICK_RATE);
     this.prev = sim.players.map(p => ({ x: p.x, y: p.y, z: p.z }));
-    this.stepHost(sim, cmd, guest);
+    this.stepHost(sim, cmds);
     const every = this.transport.relayed ? NET.snapshotTicksRelay : NET.snapshotTicksDirect;
-    if (sim.tick % every === 0) this.sendSnapshot();
+    if (this.guests.size && sim.tick % every === 0) this.sendSnapshot();
   }
 
   /** Advances the authoritative simulation one tick and follows round changes. */
-  private stepHost(sim: Sim, cmd: Command, guest: Command | null) {
+  private stepHost(sim: Sim, cmds: (Command | null)[]) {
     const before = { round: sim.match.round, phase: sim.match.phase };
-    sim.step([cmd, guest]);
+    sim.step(cmds);
     if (sim.match.round !== before.round || (sim.match.phase === 'countdown' && before.phase !== 'countdown')) {
       this.prev = sim.players.map(p => ({ x: p.x, y: p.y, z: p.z }));
       this.yaw = sim.players[0].yaw;
@@ -429,17 +522,19 @@ export class Game {
     if (!sim) return;
     const m = sim.match;
     this.round = {
-      phase: m.phase, number: m.round, left: m.timer, map: m.map, swap: m.swap, score: [...m.score] as [number, number],
-      target: m.target, choice: m.settings.map, winner: m.winner, result: m.result,
+      phase: m.phase, number: m.round, left: m.timer, map: m.map, score: [...m.score],
+      target: m.target, choice: m.settings.map, winner: m.winner, result: m.result, limit: m.limit,
     };
     this.loadMap(m.map);
   }
 
   private sendLobby() {
-    if (!this.host || this.sim) return;
+    if (!this.host || this.sim || this.transport.offline) return;
+    const names = this.transport.members.map(m => m.name);
     const lobby: Snapshot = {
-      t: 'snap', matchId: 0, seed: 0, tick: 0, ackSeq: -1, ackFire: 0, hostTime: performance.now(), names: this.names,
-      round: { phase: 'setup', number: 0, left: 0, map: 'skyscrapers', swap: 0, score: [0, 0], target: 5, choice: 'skyscrapers', winner: -1, result: '' },
+      t: 'snap', matchId: 0, seed: 0, tick: 0, keys: names.map(() => ''), acks: names.map(() => [-1, 0]),
+      hostTime: performance.now(), names,
+      round: { phase: 'setup', number: 0, left: 0, map: 'skyscrapers', score: names.map(() => 0), target: 5, choice: 'skyscrapers', winner: -1, result: '', limit: ROUND.limit },
       players: null, events: [],
     };
     this.transport.send(encodeSnapshot(lobby));
@@ -450,49 +545,58 @@ export class Game {
     const view = (p: SimPlayer): PlayerView => ({
       x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, yaw: p.yaw, pitch: p.pitch, crouch: p.crouch,
       ground: p.ground, zoom: p.zoom, hp: p.hp, alive: p.alive, ammo: p.ammo, reloadLeft: p.reloadLeft,
-      boltLeft: p.boltLeft, lastShot: p.lastShot,
+      boltLeft: p.boltLeft, lastShot: p.lastShot, slide: p.slide, slideCool: p.slideCool,
     });
-    const events = sim.events.filter(e => e.id > this.guestAck).slice(0, 24);
+    // Events every connected guest has not confirmed yet.
+    let ack = Infinity;
+    for (const g of this.guests.values()) if (this.transport.connected.has(g.key)) ack = Math.min(ack, g.ack);
+    if (ack === Infinity) ack = 0;
+    const events = sim.events.filter(e => e.id > ack).slice(0, 24);
+    const acks = sim.players.map((p, slot): [number, number] => {
+      const g = this.guests.get(this.keys[slot]);
+      return g ? [g.seq, Math.max(g.fireSeen, p.lastShot)] : [-1, 0];
+    });
     const snap: Snapshot = {
-      t: 'snap', matchId: sim.matchId, seed: sim.seed, tick: sim.tick, ackSeq: this.guestSeq,
-      ackFire: Math.max(this.guestFireSeen, sim.players[1].lastShot), hostTime: performance.now(), names: this.names,
-      round: this.round!, players: [view(sim.players[0]), view(sim.players[1])], events,
+      t: 'snap', matchId: sim.matchId, seed: sim.seed, tick: sim.tick, keys: this.keys, acks,
+      hostTime: performance.now(), names: this.names, round: this.round!, players: sim.players.map(view), events,
     };
     const packet = encodeSnapshot(snap);
     if (packetFits(packet)) this.transport.send(packet);
     else this.transport.send(encodeSnapshot({ ...snap, events: events.slice(0, 4) }));
   }
 
-  private receiveCommands(raw: unknown) {
+  private receiveCommands(raw: unknown, from: string) {
     const p = decodeCommands(raw);
-    if (!p) return;
-    this.lastGuestPacket = performance.now();
-    const last = Math.max(this.guestSeq, this.guestQueue.at(-1)?.seq ?? -1);
+    const g = this.guests.get(from);
+    if (!p || !g) return;
+    g.lastPacket = performance.now();
+    const last = Math.max(g.seq, g.queue.at(-1)?.seq ?? -1);
     // A reloaded guest starts its sequence again.
-    if (p.cmds.length && p.cmds[p.cmds.length - 1].seq < this.guestSeq - 200) {
-      this.guestSeq = -1;
-      this.guestQueue = [];
+    if (p.cmds.length && p.cmds[p.cmds.length - 1].seq < g.seq - 200) {
+      g.seq = -1;
+      g.queue = [];
     }
-    for (const c of p.cmds) if (c.seq > Math.max(last, this.guestSeq)) this.guestQueue.push(c);
-    this.guestQueue.sort((a, b) => a.seq - b.seq);
-    const shot = this.sim?.players[1].lastShot ?? 0;
+    for (const c of p.cmds) if (c.seq > Math.max(last, g.seq)) g.queue.push(c);
+    g.queue.sort((a, b) => a.seq - b.seq);
+    const shot = this.sim?.players[g.slot]?.lastShot ?? 0;
     for (const f of p.fires) {
-      if (f.id > shot && f.id > this.guestFireSeen && !this.guestFires.some(x => x.id === f.id)) this.guestFires.push(f);
+      if (f.id > shot && f.id > g.fireSeen && !g.fires.some(x => x.id === f.id)) g.fires.push(f);
     }
-    this.guestFires.sort((a, b) => a.id - b.id);
-    this.guestFires = this.guestFires.slice(0, 5);
-    this.guestAck = p.ack;
+    g.fires.sort((a, b) => a.id - b.id);
+    g.fires = g.fires.slice(0, 5);
+    g.ack = p.ack;
     if (p.echo > 0) {
       const sample = (performance.now() - p.echo - p.hold) / 1000;
-      if (sample >= 0 && sample < 2) this.rtt += (sample - this.rtt) * 0.2;
+      if (sample >= 0 && sample < 2) g.rtt += (sample - g.rtt) * 0.2;
     }
+    this.rtt = Math.max(...[...this.guests.values()].map(x => x.rtt));
   }
 
   // ---------------------------------------------------------------- guest
 
   private guestTick() {
     const me = this.local, physics = this.physics, round = this.round;
-    if (!me || !physics || !round || round.phase === 'setup') return;
+    if (!me || !physics || !round || round.phase === 'setup' || this.me < 0) return;
     this.gtick++;
     const now = this.gtick * DT;
     const live = round.phase === 'live' && me.alive;
@@ -515,7 +619,7 @@ export class Game {
         this.fires.push(fire);
         const cone = spreadFor(me.zoom, Math.hypot(me.vx, me.vz), me.ground);
         me.zoom = 0;
-        const aim = spreadAim(fire.yaw, fire.pitch, cone, this.seed, 1, id);
+        const aim = spreadAim(fire.yaw, fire.pitch, cone, this.seed, this.me, id);
         this.ownShot(eyeOf(me), scale(aimDir(aim.yaw, aim.pitch), RIFLE.muzzleVelocity), id);
       }
     }
@@ -542,6 +646,7 @@ export class Game {
     const now = performance.now();
     this.names = s.names;
     this.setup.setHostName(this.names[0]);
+    if (s.round.phase === 'setup') this.setup.setPlayers(s.names);
     this.hostTime = s.hostTime;
     this.hostTimeAt = now;
     if (s.round.phase === 'setup' || !s.players) {
@@ -551,6 +656,20 @@ export class Game {
       this.matchId = -1;
       return;
     }
+    const slot = s.keys.indexOf(this.transport.self);
+    if (slot < 0) {
+      // Not in this match (joined after it started): wait for the next one.
+      this.setup.hidden = true;
+      this.hud.setStatus('A match is under way. You join when the host starts the next one.');
+      this.me = -1;
+      return;
+    }
+    if (this.me !== slot || this.models.length !== s.names.length) {
+      this.me = slot;
+      this.models = [];
+      this.rebuildModels();
+      if (this.physics && this.local) this.local.name = s.names[slot];
+    }
     this.setup.hidden = true;
     this.loadMap(s.round.map);
     const me = this.local!, physics = this.physics!;
@@ -559,13 +678,15 @@ export class Game {
     if (!fresh && this.buffer.length && s.tick <= this.buffer[this.buffer.length - 1].t * TICK_RATE) return;
     this.round = s.round;
     this.seed = s.seed;
-    const mine = s.players[1];
+    const mine = s.players[slot];
+    const [ackSeq, ackFire] = s.acks[slot];
     if (fresh) {
       this.matchId = s.matchId;
       this.buffer = [];
       this.clockOffset = null;
       this.results.hide();
       this.replay = null;
+      this.feed = [];
       this.lastEvent = 0;
     }
     // Events first, in order.
@@ -584,7 +705,7 @@ export class Game {
     this.lastSnapAt = now;
 
     // Fires the host has seen are done; a rejected one rolls back our count.
-    this.fires = this.fires.filter(f => f.id > s.ackFire);
+    this.fires = this.fires.filter(f => f.id > ackFire);
     if (newRound) {
       this.localRound = s.round.number;
       this.pending = [];
@@ -598,7 +719,7 @@ export class Game {
       this.pitch = 0;
       this.wantZoom = 0;
       this.effects.clear();
-    } else if (!this.fires.length && s.ackFire >= me.lastShot) {
+    } else if (!this.fires.length && ackFire >= me.lastShot) {
       if (mine.lastShot < me.lastShot) me.lastShot = mine.lastShot;
       if (this.reloadUntil === 0 && mine.reloadLeft === 0) me.ammo = mine.ammo;
       if (mine.reloadLeft > 0 && this.reloadUntil === 0) this.reloadUntil = this.gtick * DT + mine.reloadLeft;
@@ -610,11 +731,12 @@ export class Game {
 
     // Reconcile: take the host's position and replay our unacknowledged commands.
     const before = { x: me.x, y: me.y, z: me.z };
-    Object.assign(me, { x: mine.x, y: mine.y, z: mine.z, vx: mine.vx, vy: mine.vy, vz: mine.vz, ground: mine.ground });
+    Object.assign(me, { x: mine.x, y: mine.y, z: mine.z, vx: mine.vx, vy: mine.vy, vz: mine.vz, ground: mine.ground,
+      slide: mine.slide, slideCool: mine.slideCool });
     physics.setCrouch(me.body, mine.crouch);
     me.crouch = mine.crouch;
     physics.place(me.body, me);
-    this.pending = this.pending.filter(c => c.seq > s.ackSeq);
+    this.pending = this.pending.filter(c => c.seq > ackSeq);
     const live = s.round.phase === 'live' && me.alive;
     if (me.alive) for (const c of this.pending) movePlayer(physics, me, c, live);
     const d = new THREE.Vector3(before.x - me.x, before.y - me.y, before.z - me.z);
@@ -622,31 +744,32 @@ export class Game {
     else this.correction.set(0, 0, 0);
   }
 
-  /** Opponent pose for rendering on the guest: ~100 ms behind the host. */
-  private interpolated(): PlayerView | null {
+  /** Another player's pose for rendering on a guest: ~100 ms behind the host. */
+  private interpolated(i: number): PlayerView | null {
     if (!this.buffer.length || this.clockOffset === null) return null;
     const target = performance.now() / 1000 - this.clockOffset - this.interpDelay();
     const b = this.buffer;
-    let i = b.length - 1;
-    while (i > 0 && b[i - 1].t > target) i--;
-    const hi = b[i], lo = b[Math.max(0, i - 1)];
-    const p0 = lo.players[0], p1 = hi.players[0];
+    let k = b.length - 1;
+    while (k > 0 && b[k - 1].t > target) k--;
+    const hi = b[k], lo = b[Math.max(0, k - 1)];
+    const p0 = lo.players[i], p1 = hi.players[i];
+    if (!p0 || !p1) return p1 ?? null;
     const span = hi.t - lo.t;
     const f = span > 0 ? Math.max(0, Math.min(1, (target - lo.t) / span)) : 1;
     const big = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z) > 6;
-    const k = big ? 1 : f;
+    const w = big ? 1 : f;
     return {
       ...p1,
-      x: p0.x + (p1.x - p0.x) * k, y: p0.y + (p1.y - p0.y) * k, z: p0.z + (p1.z - p0.z) * k,
-      yaw: p0.yaw + wrapAngle(p1.yaw - p0.yaw) * k, pitch: p0.pitch + (p1.pitch - p0.pitch) * k,
+      x: p0.x + (p1.x - p0.x) * w, y: p0.y + (p1.y - p0.y) * w, z: p0.z + (p1.z - p0.z) * w,
+      yaw: p0.yaw + wrapAngle(p1.yaw - p0.yaw) * w, pitch: p0.pitch + (p1.pitch - p0.pitch) * w,
     };
   }
 
   // ---------------------------------------------------------------- network in
 
-  private receive(packet: unknown) {
+  private receive(packet: unknown, from: string) {
     if (this.ended) return;
-    if (this.host) this.receiveCommands(packet);
+    if (this.host) this.receiveCommands(packet, from);
     else this.receiveSnapshot(packet);
   }
 
@@ -688,6 +811,11 @@ export class Game {
         return;
       }
       case 'death': {
+        if (e.text) {
+          this.feed.push({ text: e.text, at: performance.now() });
+          if (this.feed.length > 5) this.feed.shift();
+        }
+        if (e.victim === this.me) { this.killer = e.by; this.watching = -1; }
         if (e.path.length >= 2) {
           let length = 0;
           for (let i = 1; i < e.path.length; i++) length += dist(e.path[i - 1], e.path[i]);
@@ -709,9 +837,11 @@ export class Game {
     return this.local;
   }
 
-  private opponent(): PlayerView | null {
-    if (this.host) return this.sim?.players[1] ?? null;
-    return this.interpolated();
+  /** Another player's state for rendering. */
+  private player(i: number): PlayerView | null {
+    if (i === this.me) return this.mine();
+    if (this.host) return this.sim?.players[i] ?? null;
+    return this.interpolated(i);
   }
 
   private renderPos(i: number, alpha: number): Vec3 | null {
@@ -724,11 +854,23 @@ export class Game {
     if (i === this.me && this.local) {
       return { x: this.local.x + this.correction.x, y: this.local.y + this.correction.y, z: this.local.z + this.correction.z };
     }
-    const o = this.interpolated();
+    const o = this.interpolated(i);
     return o ? { x: o.x, y: o.y, z: o.z } : null;
   }
 
+  /** Dead during a live round: watch whoever got you, then anyone still up. */
+  private spectateTarget(): number {
+    const me = this.mine();
+    if (!me || me.alive || this.round?.phase !== 'live') return -1;
+    const up = (i: number) => i >= 0 && i !== this.me && !!this.player(i)?.alive;
+    if (!up(this.watching)) {
+      this.watching = up(this.killer) ? this.killer : this.names.findIndex((_, i) => up(i));
+    }
+    return this.watching;
+  }
+
   private eye(): Vec3 {
+    if (this.me < 0) return { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z };
     const p = this.renderPos(this.me, this.acc / DT);
     const me = this.mine();
     if (!p || !me) return { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z };
@@ -771,47 +913,59 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
     const eye = this.eye();
+    const watch = this.spectateTarget();
     if (!this.updateReplay(round)) {
-      this.camera.position.set(eye.x, eye.y, eye.z);
-      this.camera.rotation.set(this.pitch, -this.yaw, 0);
+      const target = watch >= 0 ? this.player(watch) : null;
+      const at = watch >= 0 ? this.renderPos(watch, this.acc / DT) : null;
+      if (target && at) {
+        // Over the shoulder of the player being watched.
+        const f = aimDir(target.yaw, 0);
+        const head = at.y + (target.crouch ? PLAYER.eyeCrouch : PLAYER.eyeStand);
+        this.camera.position.set(at.x - f.x * 3.2, head + 0.9, at.z - f.z * 3.2);
+        this.camera.lookAt(at.x + f.x * 20, head + Math.sin(target.pitch) * 20, at.z + f.z * 20);
+      } else {
+        this.camera.position.set(eye.x, eye.y, eye.z);
+        this.camera.rotation.set(this.pitch, -this.yaw, 0);
+      }
     }
     if (this.mapScene) followSun(this.mapScene, this.camera.position);
 
     // Players.
     const alpha = this.acc / DT;
     const replaying = this.showingReplay();
-    for (const i of [0, 1]) {
+    let glint: { lens: THREE.Vector3; s: number } | null = null;
+    for (let i = 0; i < this.models.length; i++) {
       const model = this.models[i];
-      const state = i === this.me ? me : this.opponent();
+      const state = this.player(i);
       const pos = this.renderPos(i, alpha);
-      if (!model || !state || !pos) { if (model) model.root.visible = false; continue; }
-      model.root.visible = i !== this.me || replaying || !state.alive;
+      if (!state || !pos || (round && this.host && this.sim && !this.sim.match.present[i])) { model.root.visible = false; continue; }
+      model.root.visible = i !== this.me || replaying || !state.alive || watch >= 0;
       const yaw = i === this.me ? this.yaw : state.yaw;
       const pitch = i === this.me ? this.pitch : state.pitch;
-      const moved = dist(pos, this.lastPos[i]);
+      const moved = dist(pos, this.lastPos[i] ?? pos);
       const speed = Math.min(12, moved / Math.max(dt, 1e-3));
       this.lastPos[i] = pos;
       model.update(dt, { ...pos, yaw, pitch, crouch: state.crouch, ground: state.ground, speed, alive: state.alive });
       // Footsteps.
       if (state.alive && state.ground && !state.crouch && speed > 2.5 && round?.phase === 'live') {
-        this.stepDist[i] += moved;
+        this.stepDist[i] = (this.stepDist[i] ?? 0) + moved;
         if (this.stepDist[i] > PLAYER.stepSpacing) {
           this.stepDist[i] = 0;
           if (i === this.me) this.audio.step(null, true);
           else if (dist(pos, eye) < FOOTSTEP_RANGE) this.audio.step(pos);
         }
       }
+      // Scope glint: the brightest one pointed at us.
+      if (i !== this.me && state.alive && state.zoom > 0 && !replaying) {
+        const lens = model.lensWorld();
+        const g = glintStrength(lens, aimDir(state.yaw, state.pitch), eye, true);
+        if (g > 0 && (!glint || g > glint.s)) glint = { lens, s: g };
+      }
     }
-
-    // Glint on the opponent's scope.
-    const foe = this.opponent();
-    const foeModel = this.models[this.foe];
-    if (foe && foeModel && foe.alive && foe.zoom > 0 && !replaying) {
-      const lens = foeModel.lensWorld();
-      const s = glintStrength(lens, aimDir(foe.yaw, foe.pitch), eye, true);
+    if (glint) {
       const camPos = this.camera.position;
-      const clear = s > 0 && (this.worldPhysics()?.clear(lens, { x: camPos.x, y: camPos.y, z: camPos.z }) ?? false);
-      this.glint.update(lens, s, camPos, clear, now / 1000);
+      const clear = this.worldPhysics()?.clear(glint.lens, { x: camPos.x, y: camPos.y, z: camPos.z }) ?? false;
+      this.glint.update(glint.lens, glint.s, camPos, clear, now / 1000);
     } else this.glint.sprite.visible = false;
 
     // Near-miss cracks from the opponent's bullets.
@@ -836,15 +990,20 @@ export class Game {
     const cone = me ? spreadFor(zoom, speed, me.ground) : 0;
     const spreadPx = (Math.tan(cone) / Math.tan((this.camera.fov * DEG) / 2)) * (this.root.clientHeight / 2);
     const { banner, small } = this.banners(round);
+    const states = this.names.map((_, i) => this.player(i));
+    const presentCount = this.host && this.sim ? this.sim.match.present.filter(Boolean).length : states.filter(p => p && (p.alive || p.hp >= 0)).length;
+    this.feed = this.feed.filter(f => now - f.at < 6000);
     this.hud.update(dt, {
       names: this.names, me: this.me, round, hp: me?.hp ?? 0, ammo: me?.ammo ?? 0, reloadLeft: reload, boltLeft: bolt,
       zoom, spreadPx, alive: !!me?.alive, replay: replaying, banner, small,
+      left: states.filter(p => p?.alive).length, playing: presentCount,
+      feed: this.feed.map(f => f.text), spectating: watch >= 0 && !replaying ? this.names[watch] : '',
     });
     this.scope.update(replaying ? 0 : zoom, this.camera.fov * DEG, this.root.clientWidth, this.root.clientHeight);
     if (round?.phase === 'finished') {
       if (this.results.root.hidden) {
         this.input.unlock();
-        this.results.show(round.winner === this.me, this.names, this.me, round.score);
+        this.results.show(round.winner, this.names, this.me, round.score);
       }
     }
     if (!this.host && this.round && this.round.phase !== 'setup' && this.lastSnapAt && now - this.lastSnapAt > 3000 && !this.ended) {
@@ -852,12 +1011,15 @@ export class Game {
     } else if (!this.host && this.lastSnapAt && now - this.lastSnapAt < 1000 && this.hudStatusIsInterrupt) {
       this.hud.setStatus('');
     }
-    if (this.host && this.sim && this.lastGuestPacket && now - this.lastGuestPacket > 3000) {
-      this.hud.setStatus(`Waiting for ${this.names[1]} to reconnect…`);
-      this.waitingGuest = true;
-    } else if (this.host && this.waitingGuest && now - this.lastGuestPacket < 1000) {
-      this.hud.setStatus('');
-      this.waitingGuest = false;
+    if (this.host && this.sim) {
+      const lost = [...this.guests.values()].filter(g => g.lastPacket && now - g.lastPacket > 3000).map(g => this.names[g.slot]);
+      if (lost.length) {
+        this.hud.setStatus(`Waiting for ${lost.join(', ')} to reconnect…`);
+        this.waitingGuest = true;
+      } else if (this.waitingGuest) {
+        this.hud.setStatus('');
+        this.waitingGuest = false;
+      }
     }
     this.hudStatusIsInterrupt = !this.host && !!this.lastSnapAt && now - this.lastSnapAt > 3000;
 
@@ -879,7 +1041,7 @@ export class Game {
       banner = String(n);
       small = `Round ${round.number}`;
       if (n !== this.lastCountdown) { this.lastCountdown = n; this.audio.beep(false); }
-    } else if (round.phase === 'live' && ROUND.limit - round.left < 0.8) {
+    } else if (round.phase === 'live' && round.limit - round.left < 0.8) {
       banner = 'Go';
     } else if (round.phase === 'result') {
       small = round.result;
@@ -942,16 +1104,30 @@ export class Game {
   // ---------------------------------------------------------------- test hooks (dev builds)
 
   debugState() {
+    const foe = this.nearestOther();
     return {
-      host: this.host, round: this.round, me: this.mine(), foe: this.opponent(), ended: this.ended,
-      relayed: this.transport.relayed, rtt: this.rtt,
+      host: this.host, round: this.round, me: this.mine(), foe: foe >= 0 ? this.player(foe) : null, ended: this.ended,
+      relayed: this.transport.relayed, rtt: this.rtt, slot: this.me, names: this.names,
     };
   }
 
-  /** Dev only: aim at the opponent's head (holding over for drop) and fire. */
-  debugShootAt(part: 'head' | 'body' = 'head') {
+  private nearestOther() {
+    const me = this.mine();
+    let best = -1, bestD = Infinity;
+    this.names.forEach((_, i) => {
+      const p = this.player(i);
+      if (i === this.me || !p?.alive || !me) return;
+      const d = Math.hypot(p.x - me.x, p.z - me.z);
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
+  /** Dev only: aim at a player's head (holding over for drop) and fire. Defaults to the nearest. */
+  debugShootAt(part: 'head' | 'body' = 'head', who = -1) {
     if (!this.dev) return false;
-    const me = this.mine(), foe = this.opponent();
+    const target = who >= 0 ? who : this.nearestOther();
+    const me = this.mine(), foe = target >= 0 ? this.player(target) : null;
     if (!me || !foe) return false;
     const eye = eyeOf(me);
     const h = part === 'head' ? (foe.crouch ? PLAYER.eyeCrouch : 1.62) : 1.15;

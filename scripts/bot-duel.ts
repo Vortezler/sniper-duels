@@ -22,12 +22,14 @@ let seq = 0;
 const still = (yaw = Math.PI / 2, crouch = false): Command => ({ seq: ++seq, moveX: 0, moveZ: 0, yaw, pitch: 0, jump: false, crouch, zoom: 0 });
 
 function trial(range: number, mode: 'still' | 'strafe' | 'crouch') {
-  const sim = new Sim({ settings: { map: 'range' as MapChoice, target: 10 }, names: ['Human', 'Bot'] });
+  const sim = new Sim({ settings: { map: 'range' as MapChoice, target: 10, bots: 0 }, names: ['Human', 'Bot'] });
   const bot = new Bot(sim);
   live(sim, bot, () => still());
   // Human on the left, bot facing roughly at them from `range` metres.
   place(sim, 0, -range / 2, 0, -40, Math.PI / 2);
   place(sim, 1, range / 2, 0, -40, -Math.PI / 2 + 0.3);
+  // Facing roughly towards the player (0.3 rad off), as if it had been watching that way.
+  (bot as unknown as { yaw: number }).yaw = -Math.PI / 2 + 0.3;
   const start = sim.time;
   let firstShot = -1, shots = 0;
   const seen = new Set<number>();
@@ -62,7 +64,7 @@ for (const mode of ['still', 'strafe', 'crouch'] as const) {
 for (const map of ['skyscrapers', 'jungle', 'desert'] as const) {
   let falls = 0, spots = 0, walked = 0, found = 0, worst = 0;
   for (let run = 0; run < 6; run++) {
-    const sim = new Sim({ settings: { map, target: 10 }, names: ['Human', 'Bot'] });
+    const sim = new Sim({ settings: { map, target: 10, bots: 0 }, names: ['Human', 'Bot'] });
     const bot = new Bot(sim);
     live(sim, bot, () => still());
     let last = { x: sim.players[1].x, z: sim.players[1].z }, prev = '';

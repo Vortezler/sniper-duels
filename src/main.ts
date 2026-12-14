@@ -58,7 +58,7 @@ if (new URLSearchParams(location.hash.slice(1)).has('game-hub')) {
   const transport = new LocalTransport(params);
   play(transport, () => transport.start());
 } else {
-  // Opened directly (not from a Game Hub lobby): play the bot here, or find a friend in Game Hub.
+  // Opened directly (not from a Game Hub lobby): play bots here, or find friends in Game Hub.
   const startBot = async () => {
     await physicsReady;
     const transport = new OfflineTransport(location.pathname);
@@ -66,18 +66,18 @@ if (new URLSearchParams(location.hash.slice(1)).has('game-hub')) {
   };
   if (params.get('play') === 'bot') await startBot();
   else {
-    const { panel } = notice('A one-on-one sniper duel. Practise against the computer here, or play a friend from a Game Hub lobby.');
+    const { panel } = notice('A sniper free-for-all. Play against as many bots as you like here, or with up to three friends (and bots) from a Game Hub lobby.');
     const actions = document.createElement('div');
     actions.className = 'actions';
     const bot = document.createElement('button');
     bot.type = 'button';
     bot.className = 'button';
-    bot.textContent = 'Play against a bot';
+    bot.textContent = 'Play against bots';
     bot.onclick = () => { panel.remove(); void startBot(); };
     const hub = document.createElement('a');
     hub.className = 'secondary';
     hub.href = hubUrl();
-    hub.textContent = 'Play a friend in Game Hub';
+    hub.textContent = 'Play friends in Game Hub';
     actions.append(bot, hub);
     panel.append(actions);
     bot.focus();

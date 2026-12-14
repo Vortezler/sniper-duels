@@ -33,7 +33,7 @@ export function encodeCommands(p: CommandPacket) {
   return {
     t: 'cmd',
     c: p.cmds.map(c => [c.seq, r3(c.moveX), r3(c.moveZ), r5(c.yaw), r5(c.pitch),
-      (c.jump ? 1 : 0) | (c.crouch ? 2 : 0) | (c.reload ? 4 : 0), c.zoom]),
+      (c.jump ? 1 : 0) | (c.crouch ? 2 : 0) | (c.reload ? 4 : 0) | (c.slide ? 8 : 0), c.zoom]),
     f: p.fires.map(f => [f.id, r5(f.yaw), r5(f.pitch), f.seq]),
     a: p.ack, e: Math.round(p.echo), h: Math.round(p.hold),
   };
@@ -45,9 +45,9 @@ export function decodeCommands(v: unknown): CommandPacket | null {
   const cmds: Command[] = [];
   for (const c of v.c) {
     if (!Array.isArray(c) || c.length !== 7 || !int(c[0], 0, 2 ** 31) || !num(c[1], 1) || !num(c[2], 1)
-      || !num(c[3], 1e4) || !num(c[4], 1.6) || !int(c[5], 0, 7) || !int(c[6], 0, 2)) return null;
+      || !num(c[3], 1e4) || !num(c[4], 1.6) || !int(c[5], 0, 15) || !int(c[6], 0, 2)) return null;
     cmds.push({ seq: c[0], moveX: c[1], moveZ: c[2], yaw: c[3] % (2 * Math.PI), pitch: c[4],
-      jump: (c[5] & 1) > 0, crouch: (c[5] & 2) > 0, reload: (c[5] & 4) > 0, zoom: c[6] });
+      jump: (c[5] & 1) > 0, crouch: (c[5] & 2) > 0, reload: (c[5] & 4) > 0, slide: (c[5] & 8) > 0, zoom: c[6] });
   }
   const fires: CommandPacket['fires'] = [];
   for (const f of v.f) {
@@ -60,29 +60,34 @@ export function decodeCommands(v: unknown): CommandPacket | null {
 
 // ------------------------------------------------------------------ host → guest
 
+/** Most player slots a match can have (people and bots). */
+export const MAX_SLOTS = 32;
+
 export interface Snapshot {
   t: 'snap';
   matchId: number;
   seed: number;
   tick: number;
-  ackSeq: number;
-  ackFire: number;
+  /** Per slot: the guest's opaque key ('' for the host and bots), so each guest finds its slot. */
+  keys: string[];
+  /** Per slot: last command seq and fire id the host has taken from that guest (-1, 0 for others). */
+  acks: [number, number][];
   hostTime: number;
-  names: [string, string];
+  names: string[];
   round: RoundView;
-  players: [PlayerView, PlayerView] | null;
+  players: PlayerView[] | null;
   events: GameEvent[];
 }
 
 export function encodeSnapshot(s: Snapshot) {
   const r = s.round;
   return {
-    t: 'snap', m: s.matchId, sd: s.seed, k: s.tick, q: s.ackSeq, fa: s.ackFire, ht: Math.round(s.hostTime),
+    t: 'snap', m: s.matchId, sd: s.seed, k: s.tick, ky: s.keys, a: s.acks, ht: Math.round(s.hostTime),
     n: s.names,
-    r: [r.phase, r.number, r3(r.left), r.map, r.swap, r.score[0], r.score[1], r.target, r.choice, r.winner, r.result],
+    r: [r.phase, r.number, r3(r.left), r.map, r.score, r.target, r.choice, r.winner, r.result, r.limit],
     p: s.players?.map(p => [r3(p.x), r3(p.y), r3(p.z), r3(p.vx), r3(p.vy), r3(p.vz), r3(p.yaw), r3(p.pitch),
       (p.crouch ? 1 : 0) | (p.ground ? 2 : 0) | (p.alive ? 4 : 0), p.zoom, p.hp, p.ammo, r3(p.reloadLeft),
-      r3(p.boltLeft), p.lastShot]) ?? null,
+      r3(p.boltLeft), p.lastShot, r3(p.slide), r3(p.slideCool)]) ?? null,
     e: s.events.map(e => {
       switch (e.kind) {
         case 'shot': return { ...e, o: pv(e.o), v: pv(e.v), t: r3(e.t) };
@@ -98,7 +103,7 @@ const name = (v: unknown) => (typeof v === 'string' ? v.slice(0, 24) : 'Player')
 
 function readEvent(v: unknown): GameEvent | null {
   if (!rec(v) || !int(v.id, 1, 2 ** 31) || typeof v.kind !== 'string') return null;
-  const who = (k: string) => int(v[k], 0, 1);
+  const who = (k: string) => int(v[k], 0, MAX_SLOTS - 1);
   switch (v.kind) {
     case 'shot':
       return who('by') && int(v.shot, 1, 1e6) && vec(v.o) && vec(v.v) && num(v.t)
@@ -110,7 +115,8 @@ function readEvent(v: unknown): GameEvent | null {
       if (!who('by') || !who('victim') || !['head', 'body', 'fall'].includes(String(v.cause))
         || !Array.isArray(v.path) || v.path.length > 400 || !v.path.every(vec) || !int(v.round, 1, 1e4)) return null;
       return { id: v.id, kind: 'death', by: v.by as number, victim: v.victim as number,
-        cause: v.cause as 'head' | 'body' | 'fall', path: v.path as Vec3[], round: v.round };
+        cause: v.cause as 'head' | 'body' | 'fall', path: v.path as Vec3[], round: v.round,
+        text: typeof v.text === 'string' ? v.text.slice(0, 100) : '' };
     }
     case 'impact':
       return vec(v.pos) && vec(v.normal) && typeof v.mat === 'string'
@@ -120,41 +126,49 @@ function readEvent(v: unknown): GameEvent | null {
 }
 
 function readPlayer(v: unknown): PlayerView | null {
-  if (!Array.isArray(v) || v.length !== 15 || !v.slice(0, 8).every(x => num(x, 1e5)) || !int(v[8], 0, 7)
+  if (!Array.isArray(v) || v.length !== 17 || !v.slice(0, 8).every(x => num(x, 1e5)) || !int(v[8], 0, 7)
     || !int(v[9], 0, 2) || !int(v[10], 0, PLAYER.health) || !int(v[11], 0, RIFLE.magazine)
-    || !num(v[12], 10) || !num(v[13], 10) || !int(v[14], 0, 1e6)) return null;
+    || !num(v[12], 10) || !num(v[13], 10) || !int(v[14], 0, 1e6) || !num(v[15], 5) || !num(v[16], 5)) return null;
   return {
     x: v[0], y: v[1], z: v[2], vx: v[3], vy: v[4], vz: v[5], yaw: v[6], pitch: v[7],
     crouch: (v[8] & 1) > 0, ground: (v[8] & 2) > 0, alive: (v[8] & 4) > 0, zoom: v[9], hp: v[10], ammo: v[11],
-    reloadLeft: v[12], boltLeft: v[13], lastShot: v[14],
+    reloadLeft: v[12], boltLeft: v[13], lastShot: v[14], slide: Math.max(0, v[15]), slideCool: Math.max(0, v[16]),
   };
 }
 
 export function decodeSnapshot(v: unknown): Snapshot | null {
   if (!rec(v) || v.t !== 'snap' || !int(v.m, 0, 2 ** 31) || !int(v.sd, 0, 2 ** 31) || !int(v.k, 0, 2 ** 31)
-    || !int(v.q, -1, 2 ** 31) || !int(v.fa, 0, 1e6) || !num(v.ht) || !Array.isArray(v.n) || v.n.length !== 2
-    || !Array.isArray(v.r) || v.r.length !== 11 || !Array.isArray(v.e) || v.e.length > 32) return null;
+    || !num(v.ht) || !Array.isArray(v.n) || v.n.length < 1 || v.n.length > MAX_SLOTS
+    || !Array.isArray(v.ky) || v.ky.length !== v.n.length || !v.ky.every(k => typeof k === 'string' && k.length <= 64)
+    || !Array.isArray(v.a) || v.a.length !== v.n.length
+    || !v.a.every(x => Array.isArray(x) && x.length === 2 && int(x[0], -1, 2 ** 31) && int(x[1], 0, 1e6))
+    || !Array.isArray(v.r) || v.r.length !== 10 || !Array.isArray(v.e) || v.e.length > 32) return null;
   const r = v.r;
-  if (!PHASES.includes(r[0]) || !int(r[1], 0, 1e4) || !num(r[2], 1000) || !MAPS.includes(r[3]) || !int(r[4], 0, 1)
-    || !int(r[5], 0, 99) || !int(r[6], 0, 99) || !int(r[7], 1, 99) || !CHOICES.includes(r[8]) || !int(r[9], -1, 1)
-    || typeof r[10] !== 'string') return null;
+  const slots = v.n.length;
+  if (!PHASES.includes(r[0]) || !int(r[1], 0, 1e4) || !num(r[2], 1000) || !MAPS.includes(r[3])
+    || !Array.isArray(r[4]) || r[4].length !== slots || !r[4].every(x => int(x, 0, 99))
+    || !int(r[5], 1, 99) || !CHOICES.includes(r[6]) || !int(r[7], -1, slots - 1)
+    || typeof r[8] !== 'string' || !num(r[9], 1000)) return null;
   let players: Snapshot['players'] = null;
   if (v.p !== null) {
-    if (!Array.isArray(v.p) || v.p.length !== 2) return null;
-    const a = readPlayer(v.p[0]), b = readPlayer(v.p[1]);
-    if (!a || !b) return null;
-    players = [a, b];
+    if (!Array.isArray(v.p) || v.p.length !== slots) return null;
+    players = [];
+    for (const raw of v.p) {
+      const p = readPlayer(raw);
+      if (!p) return null;
+      players.push(p);
+    }
   }
   const events: GameEvent[] = [];
   for (const e of v.e) {
     const event = readEvent(e);
-    if (event) events.push(event);
+    if (event && (!('victim' in event) || event.victim < slots) && (!('by' in event) || event.by < slots)) events.push(event);
   }
   return {
-    t: 'snap', matchId: v.m, seed: v.sd, tick: v.k, ackSeq: v.q, ackFire: v.fa, hostTime: v.ht,
-    names: [name(v.n[0]), name(v.n[1])],
-    round: { phase: r[0], number: r[1], left: r[2], map: r[3], swap: r[4], score: [r[5], r[6]], target: r[7],
-      choice: r[8], winner: r[9], result: String(r[10]).slice(0, 120) },
+    t: 'snap', matchId: v.m, seed: v.sd, tick: v.k, keys: v.ky as string[], acks: v.a as [number, number][], hostTime: v.ht,
+    names: v.n.map(name),
+    round: { phase: r[0], number: r[1], left: r[2], map: r[3], score: r[4] as number[], target: r[5],
+      choice: r[6], winner: r[7], result: String(r[8]).slice(0, 120), limit: r[9] },
     players, events,
   };
 }

@@ -1,5 +1,14 @@
 // Keyboard and mouse, with pointer lock. Works inside Game Hub's sandboxed iframe
 // (allow-pointer-lock): the first click focuses the frame and locks the pointer.
+//
+// Crouch is Shift and slide is C, away from Ctrl: Ctrl+W (forward + crouch) closes the tab
+// and no page can stop that unless it is full screen with the Keyboard Lock API (Chromium,
+// top-level pages only). When it can, the game goes full screen and locks these keys too.
+
+/** Keys the game uses; the browser's own handling of them is blocked while playing. */
+const GAME_KEYS = ['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyC', 'KeyR', 'KeyQ', 'KeyE', 'Tab'];
+
+type KeyboardLock = { lock(keys?: string[]): Promise<void>; unlock(): void };
 export class Input {
   private keys = new Set<string>();
   locked = false;
@@ -10,6 +19,8 @@ export class Input {
   fireHeld = false;
   zoomPresses = 0;
   reloadPressed = false;
+  /** Slide key tapped since the last tick read it. */
+  slidePressed = false;
   onLockChange?: (locked: boolean) => void;
   private abort = new AbortController();
 
@@ -19,8 +30,9 @@ export class Input {
     doc.addEventListener('keydown', e => {
       if (!this.locked) return;
       // Keep the page from scrolling or the browser from handling game keys.
-      if (['Space', 'ControlLeft', 'ControlRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyC', 'KeyR'].includes(e.code)) e.preventDefault();
+      if (GAME_KEYS.includes(e.code)) e.preventDefault();
       if (e.code === 'KeyR' && !e.repeat) this.reloadPressed = true;
+      if (e.code === 'KeyC' && !e.repeat) this.slidePressed = true;
       this.keys.add(e.code);
     }, opts);
     doc.addEventListener('keyup', e => this.keys.delete(e.code), opts);
@@ -44,6 +56,25 @@ export class Input {
       if (!this.locked) { this.keys.clear(); this.fireHeld = false; }
       this.onLockChange?.(this.locked);
     }, opts);
+  }
+
+  /** Full screen on the given element (needs a click), with the game keys locked where supported. */
+  async fullscreen(element: HTMLElement) {
+    const doc = element.ownerDocument;
+    if (!doc.fullscreenEnabled) return;
+    try {
+      // Not awaited before the caller's pointer lock request: both need the same click.
+      if (!doc.fullscreenElement) await element.requestFullscreen({ navigationUI: 'hide' });
+      const keyboard = (navigator as unknown as { keyboard?: KeyboardLock }).keyboard;
+      // Escape stays with the browser so it always leaves the pointer lock and full screen.
+      await keyboard?.lock(GAME_KEYS);
+    } catch { /* not allowed here (for example a frame without allow="fullscreen") */ }
+  }
+
+  exitFullscreen() {
+    (navigator as unknown as { keyboard?: KeyboardLock }).keyboard?.unlock();
+    const doc = this.target.ownerDocument;
+    if (doc.fullscreenElement) void doc.exitFullscreen().catch(() => {});
   }
 
   async lock() {
@@ -75,7 +106,7 @@ export class Input {
   }
 
   get crouch() {
-    return this.held('ControlLeft') || this.held('ControlRight') || this.held('KeyC');
+    return this.held('ShiftLeft') || this.held('ShiftRight');
   }
 
   takeMouse() {
@@ -87,5 +118,6 @@ export class Input {
   dispose() {
     this.abort.abort();
     this.unlock();
+    this.exitFullscreen();
   }
 }

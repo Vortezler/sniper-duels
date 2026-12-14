@@ -33,7 +33,8 @@ export const range: MapDef = {
   decor: [],
   water: [],
   firing: [],
-  high: [],
+  // Watch points for bots (the lanes where tests put targets); not places to walk to.
+  high: [-60, -40, -20, 20, 40, 60].map(x => ({ x, y: 0, z: -40, label: `lane ${x}` })),
   env: {
     skyTop: 0x5b8fd6, skyBottom: 0xcfe3f5, fog: 0xcfe3f5, fogNear: 120, fogFar: 420,
     sun: { x: -0.5, y: 1, z: 0.3 }, sunColor: 0xfff2dd, sunIntensity: 2.2,

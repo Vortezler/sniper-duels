@@ -27,6 +27,8 @@ export class Hud {
   private status: HTMLDivElement;
   private damage: HTMLDivElement;
   private replay: HTMLDivElement;
+  private feed: HTMLDivElement;
+  private spectate: HTMLDivElement;
   private markerT = 0;
   private damageT = 0;
   private pips: HTMLSpanElement[] = [];
@@ -57,6 +59,8 @@ export class Hud {
     this.damage = el('div', 'hud-damage', this.root);
     this.replay = el('div', 'hud-replay', this.root);
     this.replay.textContent = 'Replay';
+    this.feed = el('div', 'hud-feed', this.root);
+    this.spectate = el('div', 'hud-spectate', this.root);
   }
 
   setStatus(text: string) {
@@ -74,20 +78,37 @@ export class Hud {
   }
 
   update(dt: number, s: {
-    names: [string, string]; me: number; round: RoundView | null; hp: number; ammo: number; reloadLeft: number;
+    names: string[]; me: number; round: RoundView | null; hp: number; ammo: number; reloadLeft: number;
     boltLeft: number; zoom: number; spreadPx: number; alive: boolean; replay: boolean; banner: string; small: string;
+    /** Players still up this round, and in it. */
+    left: number; playing: number;
+    feed: string[]; spectating: string;
   }) {
     const r = s.round;
     this.root.hidden = !r || r.phase === 'setup';
     if (!r) return;
-    // Your name on the left.
-    const other = 1 - s.me;
-    this.nameA.textContent = s.names[s.me];
-    this.nameB.textContent = s.names[other];
-    this.score.textContent = `${r.score[s.me]} – ${r.score[other]}`;
+    const me = Math.max(0, s.me);
+    if (s.names.length === 2) {
+      // A duel: your name on the left.
+      const other = 1 - me;
+      this.nameA.textContent = s.names[me];
+      this.nameB.textContent = s.names[other];
+      this.score.textContent = `${r.score[me]} – ${r.score[other]}`;
+    } else {
+      // Free-for-all: your rounds, and whoever leads (or is closest behind you).
+      let lead = -1;
+      r.score.forEach((v, i) => { if (i !== me && (lead < 0 || v > r.score[lead])) lead = i; });
+      this.nameA.textContent = s.names[me];
+      this.score.textContent = `${r.score[me]} · ${lead >= 0 ? r.score[lead] : 0}`;
+      this.nameB.textContent = lead >= 0 ? (r.score[lead] > r.score[me] ? 'Leader ' : 'Next ') + s.names[lead] : '';
+    }
     const t = Math.max(0, Math.ceil(r.left));
     const clock = r.phase === 'live' ? ` · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` : '';
-    this.sub.textContent = `Round ${r.number} · First to ${r.target}${clock}`;
+    const count = s.names.length > 2 && r.phase === 'live' ? ` · ${s.left} of ${s.playing} left` : '';
+    this.sub.textContent = `Round ${r.number} · First to ${r.target}${clock}${count}`;
+    this.feed.replaceChildren(...s.feed.map(line => { const d = el('div', 'hud-feed-line'); d.textContent = line; return d; }));
+    this.spectate.textContent = s.spectating ? `Watching ${s.spectating}` : '';
+    this.spectate.hidden = !s.spectating;
     this.health.textContent = String(Math.max(0, s.hp));
     this.healthBar.style.width = `${Math.max(0, s.hp)}%`;
     this.healthBar.classList.toggle('low', s.hp <= 50);

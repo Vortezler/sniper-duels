@@ -4,10 +4,12 @@ export interface Prefs {
   scopedSensitivity: number;
   fov: number;
   volume: number;
+  /** Go full screen (and lock browser keys where allowed) when play starts. */
+  fullscreen: boolean;
 }
 
 const KEY = 'sniper-duels-settings';
-const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8 };
+const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8, fullscreen: true };
 
 export function loadPrefs(): Prefs {
   try {
@@ -19,6 +21,7 @@ export function loadPrefs(): Prefs {
       scopedSensitivity: num(v.scopedSensitivity, 0.1, 3, defaults.scopedSensitivity),
       fov: num(v.fov, 60, 100, defaults.fov),
       volume: num(v.volume, 0, 1, defaults.volume),
+      fullscreen: typeof v.fullscreen === 'boolean' ? v.fullscreen : defaults.fullscreen,
     };
   } catch {
     return { ...defaults };
@@ -37,6 +40,7 @@ export class PausePanel {
   onChange?: (p: Prefs) => void;
 
   constructor(parent: HTMLElement, public prefs: Prefs) {
+    type NumKey = 'sensitivity' | 'scopedSensitivity' | 'fov' | 'volume';
     this.root.className = 'panel pause';
     const h = document.createElement('h2');
     h.textContent = 'Paused';
@@ -47,7 +51,7 @@ export class PausePanel {
     this.resume.onclick = () => this.onResume?.();
     const form = document.createElement('div');
     form.className = 'settings';
-    const slider = (label: string, key: keyof Prefs, min: number, max: number, step: number, fmt: (v: number) => string) => {
+    const slider = (label: string, key: NumKey, min: number, max: number, step: number, fmt: (v: number) => string) => {
       const row = document.createElement('label');
       const name = document.createElement('span');
       name.textContent = label;
@@ -72,9 +76,23 @@ export class PausePanel {
     slider('Scoped sensitivity', 'scopedSensitivity', 0.1, 3, 0.05, v => v.toFixed(2) + '×');
     slider('Field of view', 'fov', 60, 100, 1, v => `${v}°`);
     slider('Volume', 'volume', 0, 1, 0.05, v => `${Math.round(v * 100)}%`);
+    const full = document.createElement('label');
+    full.className = 'check';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = this.prefs.fullscreen;
+    box.onchange = () => {
+      this.prefs = { ...this.prefs, fullscreen: box.checked };
+      savePrefs(this.prefs);
+      this.onChange?.(this.prefs);
+    };
+    const fullName = document.createElement('span');
+    fullName.textContent = 'Full screen while playing';
+    full.append(box, fullName);
+    form.append(full);
     const controls = document.createElement('p');
     controls.className = 'controls';
-    controls.textContent = 'WASD move · Space jump · Ctrl or C crouch · Left click fire · Right click scope (off, 4×, 8×) · R reload · Esc pause. Ctrl+W closes the tab in most browsers, so use C to crouch while moving forward.';
+    controls.textContent = 'WASD move · Space jump · Shift crouch · C slide (while running) · Left click fire · Right click scope (off, 4×, 8×) · R reload · Esc pause.';
     const leave = document.createElement('button');
     leave.type = 'button';
     leave.className = 'secondary';

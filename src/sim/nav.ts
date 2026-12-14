@@ -37,6 +37,10 @@ export class NavGraph {
   private links = new Map<number, NavLink[]>();
   private top: number;
   private warmColumn = 0;
+  /** Sharing between bots: one warm-up slice and a few route searches per tick in total. */
+  private budgetTick = -1;
+  private routesLeft = 0;
+  private warmedTick = -1;
   private warmNode = 0;
 
   constructor(private physics: PhysicsWorld, private map: MapDef) {
@@ -86,6 +90,21 @@ export class NavGraph {
       budget -= 6;
     }
     return this.warmColumn >= columns && this.warmNode >= this.nodes.length;
+  }
+
+  /** True if a route search may run this tick (at most `max` per tick across all bots). */
+  allowRoute(tick: number, max = 2) {
+    if (tick !== this.budgetTick) { this.budgetTick = tick; this.routesLeft = max; }
+    if (this.routesLeft <= 0) return false;
+    this.routesLeft--;
+    return true;
+  }
+
+  /** One warm-up slice per tick, whoever asks first. */
+  warmOnce(tick: number, budget: number) {
+    if (tick === this.warmedTick) return;
+    this.warmedTick = tick;
+    this.warm(budget);
   }
 
   /** The spot nearest to a position (same column or a neighbour), or null. */

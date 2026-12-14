@@ -1,22 +1,28 @@
-// Host chooses map and target score; the guest waits. Game Hub already handled names,
+// Host chooses map, target score and bots; guests wait. Game Hub already handled names,
 // lobbies and seats, so this is the only pre-match screen.
-import { DEFAULT_TARGET, TARGET_SCORES } from '../shared/constants';
+import { DEFAULT_TARGET, MAX_BOTS, TARGET_SCORES } from '../shared/constants';
 import type { MapChoice, Settings } from '../shared/types';
 
 const MAPS: [MapChoice, string, string][] = [
   ['skyscrapers', 'Skyscrapers', 'Rooftops, beams and cranes. Long angles; the gaps are lethal.'],
-  ['jungle', 'Jungle', 'Dense trees, cabins and a river. Ghillie suits for both players.'],
+  ['jungle', 'Jungle', 'Dense trees, cabins and a river. Ghillie suits for everyone.'],
   ['desert', 'Desert Town', 'Adobe houses, a market street and a water tower.'],
   ['rotate', 'Rotate', 'A different map each round.'],
 ];
 
 export class SetupPanel {
   readonly root = document.createElement('section');
-  private choice: Settings = { map: 'skyscrapers', target: DEFAULT_TARGET };
+  private choice: Settings;
   onStart?: (s: Settings) => void;
   private wait?: HTMLParagraphElement;
+  private players = document.createElement('p');
+  private minBots: number;
 
-  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean) {
+  /** `offline`: no people to wait for, so at least one bot. */
+  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean, offline = false) {
+    this.minBots = offline ? 1 : 0;
+    this.choice = { map: 'skyscrapers', target: DEFAULT_TARGET, bots: offline ? 1 : 0 };
+    this.players.className = 'setup-players';
     this.root.className = 'panel setup';
     this.root.setAttribute('aria-labelledby', 'setup-title');
     const title = document.createElement('h1');
@@ -28,7 +34,7 @@ export class SetupPanel {
       p.className = 'setup-wait';
       this.wait = p;
       this.setHostName(hostName);
-      this.root.append(p);
+      this.root.append(p, this.players);
       parent.append(this.root);
       return;
     }
@@ -74,13 +80,39 @@ export class SetupPanel {
       row.append(label);
     }
     score.append(row);
+    // Bots: any number up to the cap, on top of the people.
+    const bots = document.createElement('fieldset');
+    const legend3 = document.createElement('legend');
+    legend3.textContent = 'Bots';
+    const stepper = document.createElement('div');
+    stepper.className = 'stepper';
+    const less = document.createElement('button');
+    const more = document.createElement('button');
+    less.type = more.type = 'button';
+    less.className = more.className = 'secondary';
+    less.textContent = '−';
+    more.textContent = '+';
+    less.setAttribute('aria-label', 'Fewer bots');
+    more.setAttribute('aria-label', 'More bots');
+    const count = document.createElement('output');
+    count.id = 'bot-count';
+    const show = () => {
+      count.textContent = String(this.choice.bots);
+      less.disabled = this.choice.bots <= this.minBots;
+      more.disabled = this.choice.bots >= MAX_BOTS;
+    };
+    less.onclick = () => { this.choice.bots = Math.max(this.minBots, this.choice.bots - 1); show(); };
+    more.onclick = () => { this.choice.bots = Math.min(MAX_BOTS, this.choice.bots + 1); show(); };
+    show();
+    stepper.append(less, count, more);
+    bots.append(legend3, stepper);
     const start = document.createElement('button');
     start.type = 'button';
     start.className = 'button';
     start.id = 'start-match';
     start.textContent = 'Start match';
     start.onclick = () => this.onStart?.({ ...this.choice });
-    this.root.append(maps, score, start);
+    this.root.append(this.players, maps, score, bots, start);
     parent.append(this.root);
   }
 
@@ -90,6 +122,12 @@ export class SetupPanel {
 
   /** The guest learns the host's name once connected. */
   setHostName(name: string) {
-    if (this.wait) this.wait.textContent = `Waiting for ${name} to choose the map and score…`;
+    if (this.wait) this.wait.textContent = `Waiting for ${name} to choose the map, score and bots…`;
+  }
+
+  /** Who is in: the people (marking any not connected yet). */
+  setPlayers(names: string[]) {
+    this.players.textContent = names.length > 1 ? `Players: ${names.join(', ')}` : '';
+    this.players.hidden = names.length <= 1;
   }
 }
