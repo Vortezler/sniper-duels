@@ -14,6 +14,7 @@ export class SetupPanel {
   readonly root = document.createElement('section');
   private choice: Settings = { map: 'skyscrapers', target: DEFAULT_TARGET };
   onStart?: (s: Settings) => void;
+  private wait?: HTMLParagraphElement;
 
   constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean) {
     this.root.className = 'panel setup';
@@ -25,7 +26,8 @@ export class SetupPanel {
     if (!host) {
       const p = document.createElement('p');
       p.className = 'setup-wait';
-      p.textContent = `Waiting for ${hostName} to choose the map and score…`;
+      this.wait = p;
+      this.setHostName(hostName);
       this.root.append(p);
       parent.append(this.root);
       return;
@@ -84,5 +86,10 @@ export class SetupPanel {
 
   set hidden(v: boolean) {
     this.root.hidden = v;
+  }
+
+  /** The guest learns the host's name once connected. */
+  setHostName(name: string) {
+    if (this.wait) this.wait.textContent = `Waiting for ${name} to choose the map and score…`;
   }
 }

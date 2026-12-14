@@ -213,6 +213,7 @@ export class Game {
     this.hud.setStatus('');
     this.names = [...this.transport.names] as [string, string];
     if (this.sim) this.sim.names = this.names;
+    this.setup.setHostName(this.names[0]);
     if (this.host && !this.sim) this.sendLobby();
     if (!this.host) {
       // A fresh connection (or reconnect after a reload): accept the host's current state.
@@ -525,6 +526,7 @@ export class Game {
     if (!s) return;
     const now = performance.now();
     this.names = s.names;
+    this.setup.setHostName(this.names[0]);
     this.hostTime = s.hostTime;
     this.hostTimeAt = now;
     if (s.round.phase === 'setup' || !s.players) {

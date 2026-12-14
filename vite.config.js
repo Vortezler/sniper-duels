@@ -3,7 +3,8 @@ import { securityMeta } from './scripts/security-policy.mjs';
 
 export default defineConfig(({ command }) => ({
   base: '/sniper-duels/',
-  build: { license: true, target: 'es2022' },
+  // Rapier's compat build carries its WebAssembly inline (most of the bundle), so one chunk is large.
+  build: { license: true, target: 'es2022', chunkSizeWarningLimit: 6000 },
   worker: { format: 'es' },
   server: {
     host: '127.0.0.1',
