@@ -94,3 +94,19 @@ test('every map loads and starts a round', async ({ browser }) => {
   await expect(guest.getByText('Defeat')).toBeVisible();
   await context.close();
 });
+
+test('the landing page starts a match against the bot, and the bot plays', async ({ page }) => {
+  await page.goto('');
+  await page.getByRole('button', { name: 'Play against a bot' }).click();
+  await page.getByRole('radio', { name: /Desert/i }).check();
+  await page.getByRole('radio', { name: '3', exact: true }).check();
+  await page.getByRole('button', { name: 'Start match' }).click();
+  await live(page);
+  await expect(page.getByText('Bot', { exact: true })).toBeVisible();
+  // Stand in the market street: the bot should find and hit us within a round.
+  await place(page, 0, -20, 0, 0);
+  await expect.poll(async () => page.evaluate(() => {
+    const g = (window as unknown as { __sniper: { sim: { players: { hp: number; alive: boolean }[] } | null } }).__sniper;
+    return g.sim ? g.sim.players[0].hp < 100 || !g.sim.players[0].alive : false;
+  }), { timeout: 120000, intervals: [1000] }).toBe(true);
+});

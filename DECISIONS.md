@@ -98,3 +98,14 @@ Each entry says why.
 - **Catalog ships with `playable=false`**, as the plan says; a later migration enables it.
 - **The game answers the hub only after physics has loaded**, so a quick reconnect cannot open
   the connection before the game listens (found with the harness: a stale "Connecting" banner).
+
+## Bot mode (added after the plan)
+
+The plan made Sniper Duels two-player only. After the first release, bot play was asked for on the GitHub Pages site, so opening the game directly (not from a Game Hub lobby) now offers **Play against a bot**.
+
+- **Where it runs.** The page is the host; an `OfflineTransport` sends nothing and the bot fills seat 1 inside the host simulation (`src/sim/bot.ts`), so it is bound by exactly the rules a guest is: same movement, bolt, reload, spread and `fire` checks. It gets no lag compensation (it is not behind). Game Hub matches are unchanged.
+- **Senses, not cheats.** It sees the player only inside its field of view (62° half-angle, 20° scoped) along a clear line from its eye to the player's head or chest that no solid and no foliage sphere crosses. Noticing builds up over time: slower with distance, crouching and ghillie suits; faster when the player moves or their scope glints at it. It hears shots (with about 7 m of error), being hit, and running within 16 m.
+- **Aim.** A reaction delay of 0.45–0.85 s, then a first error of 2.4° that settles with a 0.75 s time constant, plus a 0.28° sway that never settles. It fires when within 0.3 m of the aim point (0.18 m for the head), leads 75% of the target's motion, holds over for drop with the same `holdAngle` the scope marks use, and stands still first so its shot is exact, as a player's would be.
+- **Difficulty.** Measured with `npm run bot:duel` (12 runs each on the test range): a player standing in the open is killed in a median of 7–9 s at 40–120 m; a player strafing between shots survives most duels at 80 m and beyond. The request was "not too hard, not too easy"; these numbers are the tuning target, set in the `BOT` constants.
+- **Moving.** A walking graph (`src/sim/nav.ts`): 1 m cells, floors found by down-casts against the physics world, links for walking (a 0.45 m step, or a ramp with floor all the way), jumping up to 1.1 m and dropping. Columns and links are built a slice per tick so route searches never stall a frame (worst tick under 6 ms in the measurements). Near drops it slows down and keeps away from open sides; it skips spots that are a long way round, hops when stuck and replans. No falls in 30 measured Skyscrapers rounds.
+- **Behaviour.** Walk to a firing spot on its side, watch the far side's spots and high points for 6–12 s (sometimes crouched, sometimes scoped), move on. After 45 s without contact it also considers spots on the far side, after 80 s only those, so rounds do not stall into draws.

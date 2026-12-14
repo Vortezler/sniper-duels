@@ -2,6 +2,7 @@ import './style.css';
 import { initPhysics } from './sim/physics';
 import { connectHubLaunch, hubUrl } from './net/hub';
 import { LocalTransport } from './net/local';
+import { OfflineTransport } from './net/offline';
 import type { Transport } from './net/transport';
 import { Game } from './game';
 
@@ -57,6 +58,28 @@ if (new URLSearchParams(location.hash.slice(1)).has('game-hub')) {
   const transport = new LocalTransport(params);
   play(transport, () => transport.start());
 } else {
-  notice('Sniper Duels is a two-player match. Create or join a lobby in Game Hub, start the match, then choose Open match.',
-    { href: hubUrl(), text: 'Open Game Hub' });
+  // Opened directly (not from a Game Hub lobby): play the bot here, or find a friend in Game Hub.
+  const startBot = async () => {
+    await physicsReady;
+    const transport = new OfflineTransport(location.pathname);
+    play(transport, () => transport.start());
+  };
+  if (params.get('play') === 'bot') await startBot();
+  else {
+    const { panel } = notice('A one-on-one sniper duel. Practise against the computer here, or play a friend from a Game Hub lobby.');
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const bot = document.createElement('button');
+    bot.type = 'button';
+    bot.className = 'button';
+    bot.textContent = 'Play against a bot';
+    bot.onclick = () => { panel.remove(); void startBot(); };
+    const hub = document.createElement('a');
+    hub.className = 'secondary';
+    hub.href = hubUrl();
+    hub.textContent = 'Play a friend in Game Hub';
+    actions.append(bot, hub);
+    panel.append(actions);
+    bot.focus();
+  }
 }

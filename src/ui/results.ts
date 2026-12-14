@@ -10,7 +10,7 @@ export class ResultsPanel {
   onChange?: () => void;
   onLeave?: () => void;
 
-  constructor(parent: HTMLElement, host: boolean, exitUrl: string) {
+  constructor(parent: HTMLElement, host: boolean, exitUrl: string, exitLabel = 'Back to Game Hub') {
     this.root.className = 'panel results';
     this.root.hidden = true;
     this.score.className = 'results-score';
@@ -26,7 +26,7 @@ export class ResultsPanel {
     const back = document.createElement('a');
     back.className = 'secondary';
     back.href = exitUrl;
-    back.textContent = 'Back to Game Hub';
+    back.textContent = exitLabel;
     back.onclick = event => {
       event.preventDefault();
       this.onLeave?.();

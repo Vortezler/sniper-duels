@@ -1,6 +1,6 @@
 # Sniper Duels
 
-A first-person, one-against-one sniper duel for [Game Hub](https://kumori1313.github.io/game-hub/). Two players, one bolt-action rifle each, three maps. A head shot kills; two body or limb shots kill; falling off the map scores for the other player. First to 3, 5 or 10 wins.
+A first-person, one-against-one sniper duel for [Game Hub](https://kumori1313.github.io/game-hub/), with a computer opponent for practice. Two players, one bolt-action rifle each, three maps. A head shot kills; two body or limb shots kill; falling off the map scores for the other player. First to 3, 5 or 10 wins.
 
 ![Skyscrapers](docs/screenshots/1-skyscrapers.png)
 
@@ -10,7 +10,11 @@ A first-person, one-against-one sniper duel for [Game Hub](https://kumori1313.gi
 
 ## Playing
 
-Open **Sniper Duels lobbies** in Game Hub, create or join a lobby, start the match, and both players choose **Open match**. The lobby creator picks the map and the winning score in the game; their browser runs the match.
+**Against the computer:** open [vortezler.github.io/sniper-duels](https://vortezler.github.io/sniper-duels/) and choose **Play against a bot** (or go straight there with `?play=bot`). You pick the map and score as usual. Nothing is sent over the network.
+
+The bot plays by the same rules and sees only what a player could: it needs you in its field of view with nothing solid or leafy in between, takes longer to notice you far away, crouched or in a ghillie suit (and less time if you move or your scope glints at it), hears shots and nearby running, and aims with a reaction delay, a first error that settles and a little sway. Between fights it moves between firing spots on its side, and pushes forward if nothing happens for a while. Stand still in the open and expect to be shot within about 8 seconds of being spotted; moving between shots and using cover makes it miss a lot.
+
+**Against a friend:** open **Sniper Duels lobbies** in Game Hub, create or join a lobby, start the match, and both players choose **Open match**. The lobby creator picks the map and the winning score in the game; their browser runs the match.
 
 | Input | Action |
 | --- | --- |
@@ -65,6 +69,7 @@ To try the Game Hub launch path without a backend, `npm run fake-hub` serves a s
 | --- | --- |
 | `npm test` | Ballistics, rules, simulation and map tests (Vitest) |
 | `npm run check:maps` | Map checks: spawn distance and sightlines, firing spots, reachability |
+| `npm run bot:duel` | Bot measurements: time to kill a still, strafing or crouched target at 40/80/120 m, and walks on each map |
 | `npm run test:browser` | Two-player browser tests over the local transport (Playwright; uses Edge on Windows) |
 | `PERF=1 npx playwright test perf` | Draw calls, triangles and frame rate per map |
 | `npm run build` | Type check and production build into `dist/` |
@@ -77,12 +82,12 @@ The Game Hub side (rooms, signaling, relay, catalog entry) lives in the Game Hub
 src/
   main.ts  game.ts  audio.ts  input.ts  style.css
   shared/   constants and types
-  sim/      world, physics (Rapier), ballistics, rules, tick worker
-  net/      transport, Game Hub launch, WebRTC/relay peer, local dev transport, packets
+  sim/      world, physics (Rapier), ballistics, rules, tick worker, bot and its walking graph
+  net/      transport, Game Hub launch, WebRTC/relay peer, local dev and offline transports, packets
   maps/     map kit and the three maps (plus the test range)
   render/   scene, textures, rifle, player model, glint, effects
   ui/       HUD, scope, setup, results, settings
-scripts/    check-maps, fake-hub, security-policy
+scripts/    check-maps, bot-duel, fake-hub, security-policy
 tests/      Vitest tests; tests/browser for Playwright
 ```
 

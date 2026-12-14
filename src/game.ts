@@ -10,6 +10,7 @@ import type { MapDef } from './maps/types';
 import { PhysicsWorld } from './sim/physics';
 import { aimDir, closestOnSegment, dist, scale, spreadAim, spreadFor } from './sim/ballistics';
 import { blankPlayer, eyeOf, movePlayer, Sim, type SimPlayer } from './sim/world';
+import { Bot } from './sim/bot';
 import { buildMapScene, followSun, type MapScene } from './render/scene';
 import { PlayerModel } from './render/player-model';
 import { loadRifle, ViewModel } from './render/rifle';
@@ -84,6 +85,8 @@ export class Game {
 
   // Host.
   private sim: Sim | null = null;
+  /** Offline play: the computer player in seat 1. */
+  private bot: Bot | null = null;
   private prev: Vec3[] = [];
   private guestQueue: Command[] = [];
   private guestLast: Command | null = null;
@@ -156,7 +159,7 @@ export class Game {
     this.scope = new ScopeOverlay(this.root);
     this.setup = new SetupPanel(this.root, this.host, this.names[0], this.dev);
     this.setup.onStart = settings => this.startMatch(settings);
-    this.results = new ResultsPanel(this.root, this.host, this.transport.exitUrl);
+    this.results = new ResultsPanel(this.root, this.host, this.transport.exitUrl, this.transport.exitLabel);
     this.results.onAgain = () => this.sim && this.startMatch(this.sim.match.settings);
     this.results.onChange = () => this.toSetup();
     this.results.onLeave = () => this.leave();
@@ -229,6 +232,7 @@ export class Game {
       this.sim = new Sim({ settings, names: this.names });
       this.sim.onEvent = e => this.handleEvent(e);
     }
+    this.bot = this.transport.offline ? new Bot(this.sim) : null;
     this.guestQueue = [];
     this.guestLast = null;
     this.guestFires = [];
@@ -243,6 +247,7 @@ export class Game {
   private toSetup() {
     this.sim?.free();
     this.sim = null;
+    this.bot = null;
     this.round = null;
     this.results.hide();
     this.setup.hidden = false;
@@ -270,7 +275,7 @@ export class Game {
     const a = document.createElement('a');
     a.className = 'button';
     a.href = this.transport.exitUrl;
-    a.textContent = 'Back to Game Hub';
+    a.textContent = this.transport.exitLabel ?? 'Back to Game Hub';
     a.onclick = event => {
       // Inside Game Hub, the hub page removes this frame once the seat is released.
       if (window.parent !== window) event.preventDefault();
@@ -369,6 +374,11 @@ export class Game {
       this.input.firePressed = false;
       if (sim.canFire(me)) cmd.fire = { id: me.lastShot + 1, yaw: cmd.yaw, pitch: cmd.pitch };
     }
+    if (this.bot) {
+      this.prev = sim.players.map(p => ({ x: p.x, y: p.y, z: p.z }));
+      this.stepHost(sim, cmd, this.bot.command());
+      return;
+    }
     // Guest input: one queued command per tick; hold the last one if none arrived.
     let guest: Command | null = null;
     const depth = this.transport.relayed ? NET.commandTicksRelay + 3 : 3;
@@ -391,6 +401,13 @@ export class Game {
     const rewind = Math.min(NET.lagCompCap, this.rtt + this.interpDelay());
     sim.rewind[1] = Math.round(rewind * TICK_RATE);
     this.prev = sim.players.map(p => ({ x: p.x, y: p.y, z: p.z }));
+    this.stepHost(sim, cmd, guest);
+    const every = this.transport.relayed ? NET.snapshotTicksRelay : NET.snapshotTicksDirect;
+    if (sim.tick % every === 0) this.sendSnapshot();
+  }
+
+  /** Advances the authoritative simulation one tick and follows round changes. */
+  private stepHost(sim: Sim, cmd: Command, guest: Command | null) {
     const before = { round: sim.match.round, phase: sim.match.phase };
     sim.step([cmd, guest]);
     if (sim.match.round !== before.round || (sim.match.phase === 'countdown' && before.phase !== 'countdown')) {
@@ -401,8 +418,6 @@ export class Game {
       this.effects.clear();
     }
     this.syncRound();
-    const every = this.transport.relayed ? NET.snapshotTicksRelay : NET.snapshotTicksDirect;
-    if (sim.tick % every === 0) this.sendSnapshot();
   }
 
   private interpDelay() {

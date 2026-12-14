@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check:maps": "tsx scripts/check-maps.ts",
+    "bot:duel": "tsx scripts/bot-duel.ts",
     "test:browser": "playwright test",
     "fake-hub": "node scripts/fake-hub.mjs"
   },

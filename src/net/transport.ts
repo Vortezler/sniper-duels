@@ -19,4 +19,8 @@ export interface Transport {
   close(leave?: boolean): void;
   /** Where "Back to Game Hub" goes. */
   readonly exitUrl: string;
+  /** Label for that link, if not "Back to Game Hub". */
+  readonly exitLabel?: string;
+  /** Offline play: the other seat is the bot. */
+  readonly offline?: boolean;
 }
