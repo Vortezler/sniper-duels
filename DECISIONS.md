@@ -68,3 +68,15 @@ Each entry says why.
   meet each roof flush; the helper refuses slopes over 38°.
 - **Map colours** tint the texture as plain 0–1 factors rather than sRGB, so mid tints shade the
   texture instead of darkening it to a quarter.
+
+## Networking checks
+
+- Checked in two local tabs (`?dev=local`, `lag=75` each way = 150 ms round trip, `loss=0.05`):
+  a full first-to-3 Rotate match across all three maps, with head and body kills from both
+  sides (guest kills go through lag compensation). Measured round trip 0.16 s.
+- With `relay=1` (hub relay rates) each side sends 12.7 packets a second, under the hub relay's
+  14 a second budget; the largest packet was 370 characters.
+- **A guest reload reconnects** to the running match (the hub keeps the seat on a frame reload;
+  the local dev transport now does the same). The guest takes the host's round, ammo and shot
+  counter from the next snapshot, so its next shot is accepted. A host reload, or either
+  player choosing to leave, ends the match, as in CS Web.

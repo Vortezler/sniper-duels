@@ -9,6 +9,8 @@ interface Wire {
   to?: string;
   names?: [string, string];
   packet?: unknown;
+  /** On bye: the player chose to leave (not just a reload). */
+  leave?: boolean;
 }
 
 export class LocalTransport implements Transport {
@@ -75,7 +77,12 @@ export class LocalTransport implements Transport {
       if (this.lag) setTimeout(deliver, this.lag * (0.9 + Math.random() * 0.2));
       else deliver();
     } else if (w.kind === 'bye' && w.from === this.peer) {
-      this.onEnd?.('The other player left the match.');
+      // Like Game Hub: a guest frame reload keeps the seat and reconnects; the host leaving or
+      // anyone choosing to leave ends the match.
+      if (this.host && !w.leave) {
+        this.peer = '';
+        this.onStatus?.('The guest tab closed. Waiting for it to come back…');
+      } else this.onEnd?.('The other player left the match.');
     }
   }
 
@@ -86,10 +93,9 @@ export class LocalTransport implements Transport {
 
   close(leave = false) {
     if (this.closed) return;
-    if (this.peer) this.post({ kind: 'bye', from: this.id, to: this.peer });
+    if (this.peer) this.post({ kind: 'bye', from: this.id, to: this.peer, leave });
     this.closed = true;
     clearInterval(this.timer);
     this.channel.close();
-    void leave;
   }
 }
