@@ -21,6 +21,12 @@ function worldUV(geo: THREE.BufferGeometry, scale: number) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
+/**
+ * Map colours tint the material texture. They are read as plain 0–1 factors (not sRGB) so a
+ * mid tint like 0x8a9098 shades the texture gently instead of darkening it to a quarter.
+ */
+const tintOf = (hex: number | undefined) => new THREE.Color().setHex(hex ?? 0xffffff, THREE.LinearSRGBColorSpace);
+
 function tint(geo: THREE.BufferGeometry, color: THREE.Color) {
   const n = geo.getAttribute('position').count;
   const c = new Float32Array(n * 3);
@@ -61,9 +67,10 @@ export function solidGeometry(s: Solid, index: number) {
     ? new THREE.CylinderGeometry(s.w / 2, s.w / 2, s.h, Math.max(8, Math.min(20, Math.round(s.w * 6))))
     : new THREE.BoxGeometry(s.w, s.h, s.d);
   geo = geo.toNonIndexed();
+  if (s.tilt) geo.rotateX(s.tilt);
   geo.rotateY(s.rot ?? 0);
   geo.translate(s.x, s.y + s.h / 2, s.z);
-  const c = new THREE.Color(s.color ?? 0xffffff);
+  const c = tintOf(s.color);
   const j = 0.92 + jitter(index + s.x * 3.1 + s.z * 1.7) * 0.16;
   c.multiplyScalar(j);
   tint(geo, c);
@@ -81,7 +88,7 @@ function mergeByMaterial(solids: Solid[], ramps: Ramp[], shadows: boolean) {
   solids.forEach((s, i) => push(s.mat, solidGeometry(s, i)));
   ramps.forEach((r, i) => {
     const g = wedge(r);
-    tint(g, new THREE.Color(r.color ?? 0xffffff).multiplyScalar(0.94 + jitter(i) * 0.1));
+    tint(g, tintOf(r.color).multiplyScalar(0.94 + jitter(i) * 0.1));
     worldUV(g, textureScale(r.mat));
     push(r.mat, g);
   });

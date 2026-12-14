@@ -12,6 +12,12 @@ const WORLD = groups(1, 0xffff);
 const MOVE = groups(2, 1);
 const RAY = groups(8, 1);
 
+/** Quaternion for a turn about x by `tilt`, then about y by `rot` (Three's 'YXZ' order). */
+export function yawTilt(rot: number, tilt: number) {
+  const sy = Math.sin(rot / 2), cy = Math.cos(rot / 2), sx = Math.sin(tilt / 2), cx = Math.cos(tilt / 2);
+  return { x: cy * sx, y: sy * cx, z: -sy * sx, w: cy * cx };
+}
+
 let ready: Promise<void> | undefined;
 export const initPhysics = () => (ready ??= R.init());
 
@@ -45,7 +51,7 @@ export class PhysicsWorld {
         ? R.ColliderDesc.cylinder(b.h / 2, b.w / 2)
         : R.ColliderDesc.cuboid(b.w / 2, b.h / 2, b.d / 2);
       desc.setTranslation(b.x, b.y + b.h / 2, b.z).setCollisionGroups(WORLD);
-      if (b.rot) desc.setRotation({ x: 0, y: Math.sin(b.rot / 2), z: 0, w: Math.cos(b.rot / 2) });
+      if (b.rot || b.tilt) desc.setRotation(yawTilt(b.rot ?? 0, b.tilt ?? 0));
       const c = this.world.createCollider(desc);
       this.materials.set(c.handle, b.mat);
     }

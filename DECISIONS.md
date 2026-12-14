@@ -39,3 +39,32 @@ Each entry says why.
 - **Rotate** changes map every round in the order Skyscrapers, Jungle, Desert Town.
 - **Lag compensation rewind** is the guest's measured round trip plus the 100 ms interpolation
   delay, capped at 200 ms.
+
+## Maps
+
+- **Built from code, not downloaded packs.** Each map is a list of boxes, cylinders, wedges and
+  instanced plants with procedural canvas textures (`src/maps/*.ts`, `src/render/textures.ts`).
+  That keeps the download small, needs no third-party art licences, and lets `check-maps`
+  reason about the exact collision geometry. CC0 packs (Kenney, Quaternius) were considered and
+  left out.
+- **Mirror symmetry.** Every map is written as one half and turned 180° about the centre for the
+  other half, so neither side has an advantage.
+- **Skyscrapers** is rooftops only. Roofs are 22–40 m up and joined by planks, beams and a crane
+  jib; the street is below the kill height (15 m), so falling off scores for the opponent. The
+  centre tower is the high point with a route up from each side.
+- **Jungle** is split by a shallow river (wade it, cross the footbridge or a log). Cabins, a
+  watchtower each side (ramps on two sides) and a rock outcrop give hard cover; trees have solid
+  trunks and leaf crowns that hide but do not stop bullets. Green fog from 30 m. Ghillie suits.
+- **Desert Town** has flat-roofed adobe houses with an outside stair to each roof, a market
+  street through the middle and a pump house with a water tank in the centre (stairs on two
+  sides). Warm haze to 350 m.
+- **check-maps** (`npm run check:maps`, also run by `tests/maps.test.ts`) checks: map size;
+  spawns 60–150 m apart; no sightline between spawns (also one step to either side), counting
+  solids and plant crowns; at least 8 firing spots per side; and that both spawns can reach
+  each other, every firing spot and every listed high spot on a 1 m walk grid that allows
+  slopes, 0.45 m steps, jumps up to 1.15 m, drops and short gap jumps. Two routes to each high
+  spot were checked by hand.
+- **Walkways** (`span` in `kit.ts`) are cut where they leave one roof and reach the next so they
+  meet each roof flush; the helper refuses slopes over 38°.
+- **Map colours** tint the texture as plain 0–1 factors rather than sRGB, so mid tints shade the
+  texture instead of darkening it to a quarter.

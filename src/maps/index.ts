@@ -1,9 +1,15 @@
 import type { MapId } from '../shared/types';
 import type { MapDef } from './types';
 import { range } from './range';
+import { skyscrapers } from './skyscrapers';
+import { jungle } from './jungle';
+import { desert } from './desert';
 
 const registry: Partial<Record<MapId, () => MapDef>> = {
   range: () => range,
+  skyscrapers: () => skyscrapers,
+  jungle: () => jungle,
+  desert: () => desert,
 };
 
 export function registerMap(id: MapId, make: () => MapDef) {

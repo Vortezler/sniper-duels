@@ -5,7 +5,10 @@ export type Mat =
   | 'plaster' | 'sand' | 'dirt' | 'grass' | 'mud' | 'bark' | 'rock' | 'tile' | 'cloth' | 'brick'
   | 'asphalt' | 'invisible';
 
-/** A solid block. `y` is the bottom; boxes turn about their vertical axis by `rot`. */
+/**
+ * A solid block. `y` is the bottom of the unrotated block (its centre is y + h/2). It turns
+ * about its own x axis by `tilt` (sloped beams, logs), then about the vertical by `rot`.
+ */
 export interface Solid {
   kind?: 'box' | 'cyl';
   x: number;
@@ -15,6 +18,7 @@ export interface Solid {
   h: number;
   d: number;
   rot?: number;
+  tilt?: number;
   mat: Mat;
   color?: number;
 }

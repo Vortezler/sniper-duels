@@ -93,7 +93,7 @@ const paints: Record<Exclude<Mat, 'invisible'>, [Paint, number]> = {
   grass: [(g, n, r) => { speckle(g, n, r, '#4f7a35', ['#44692d', '#5a8a3c', '#3c5f27', '#6b9446'], 3600, 2); blotches(g, n, r, ['#3a5a26', '#6f9848'], 18, 22); }, 5],
   mud: [(g, n, r) => { speckle(g, n, r, '#4f3d2a', ['#433424', '#5d4832', '#3a2c1f'], 2400, 3); }, 4],
   bark: [(g, n, r) => {
-    g.fillStyle = '#5a4330'; g.fillRect(0, 0, n, n);
+    g.fillStyle = '#76593f'; g.fillRect(0, 0, n, n);
     for (let i = 0; i < 70; i++) { g.fillStyle = r() < 0.5 ? 'rgba(30,20,12,0.5)' : 'rgba(120,95,70,0.35)'; g.fillRect(r() * n, 0, 1 + r() * 3, n); }
   }, 2],
   rock: [(g, n, r) => { speckle(g, n, r, '#86807a', ['#77716b', '#958f88', '#6a645e'], 2000, 3); blotches(g, n, r, ['#5f5953', '#a39d95'], 26, 16); }, 5],
