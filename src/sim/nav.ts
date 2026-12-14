@@ -171,8 +171,13 @@ export class NavGraph {
     return out;
   }
 
-  /** Shortest walking route between two spots (A*), or null. Gives up after `budget` expansions. */
-  route(from: NavNode, to: NavNode, budget = 30000): NavNode[] | null {
+  /**
+   * Shortest walking route between two spots (A*), or null. Gives up after `budget`
+   * expansions, or after working out `builds` spots' links that were not ready (each costs
+   * physics queries, so a search through unwarmed ground cannot stall a tick; what it built
+   * stays, so a later try gets further).
+   */
+  route(from: NavNode, to: NavNode, budget = 30000, builds = 400): NavNode[] | null {
     const g = new Map<number, number>([[from.id, 0]]);
     const came = new Map<number, number>();
     const h = (n: NavNode) => Math.hypot(n.x - to.x, n.z - to.z) + Math.abs(n.y - to.y) * 0.5;
@@ -190,6 +195,7 @@ export class NavGraph {
       if (closed.has(id)) continue;
       closed.add(id);
       const base = g.get(id)!;
+      if (!this.links.has(id) && builds-- <= 0) return null;
       for (const link of this.neighbours(id)) {
         if (closed.has(link.to)) continue;
         const cost = base + link.cost;

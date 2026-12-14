@@ -1,4 +1,6 @@
 // Pause screen: click to play, settings saved in this browser, controls and leaving.
+import { SKINS } from '../render/skins';
+import { SkinPicker } from './skin-picker';
 export interface Prefs {
   sensitivity: number;
   scopedSensitivity: number;
@@ -6,10 +8,12 @@ export interface Prefs {
   volume: number;
   /** Go full screen (and lock browser keys where allowed) when play starts. */
   fullscreen: boolean;
+  /** Rifle skin id (see SKINS). */
+  skin: string;
 }
 
 const KEY = 'sniper-duels-settings';
-const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8, fullscreen: true };
+const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8, fullscreen: true, skin: 'factory' };
 
 export function loadPrefs(): Prefs {
   try {
@@ -22,19 +26,21 @@ export function loadPrefs(): Prefs {
       fov: num(v.fov, 60, 100, defaults.fov),
       volume: num(v.volume, 0, 1, defaults.volume),
       fullscreen: typeof v.fullscreen === 'boolean' ? v.fullscreen : defaults.fullscreen,
+      skin: SKINS.some(s => s.id === v.skin) ? v.skin : defaults.skin,
     };
   } catch {
     return { ...defaults };
   }
 }
 
-function savePrefs(p: Prefs) {
+export function savePrefs(p: Prefs) {
   try { localStorage.setItem(KEY, JSON.stringify(p)); } catch { /* storage blocked */ }
 }
 
 export class PausePanel {
   readonly root = document.createElement('section');
   private resume = document.createElement('button');
+  readonly skins: SkinPicker;
   onResume?: () => void;
   onLeave?: () => void;
   onChange?: (p: Prefs) => void;
@@ -90,6 +96,13 @@ export class PausePanel {
     fullName.textContent = 'Full screen while playing';
     full.append(box, fullName);
     form.append(full);
+    this.skins = new SkinPicker(this.prefs.skin);
+    this.skins.onPick = id => {
+      this.prefs = { ...this.prefs, skin: id };
+      savePrefs(this.prefs);
+      this.onChange?.(this.prefs);
+    };
+    form.append(this.skins.root);
     const controls = document.createElement('p');
     controls.className = 'controls';
     controls.textContent = 'WASD move · Space jump · Shift crouch · C slide (while running) · Left click fire · Right click scope (off, 4×, 8×) · R reload · Esc pause.';

@@ -158,6 +158,13 @@ function plantShape(kind: Plant['kind']): THREE.BufferGeometry {
         geos.push(g.toNonIndexed());
       }
       break;
+    case 'pine':
+      for (const [r, y, h] of [[0.3, 0.3, 0.42], [0.24, 0.5, 0.36], [0.17, 0.68, 0.3], [0.1, 0.84, 0.24]]) {
+        const g = new THREE.ConeGeometry(r, h, 7, 1);
+        g.translate(0, y + h / 2 - 0.08, 0);
+        geos.push(g.toNonIndexed());
+      }
+      break;
     case 'cactus': {
       const body = new THREE.CylinderGeometry(0.1, 0.12, 1, 7);
       body.translate(0, 0.5, 0);
@@ -182,7 +189,7 @@ function plantShape(kind: Plant['kind']): THREE.BufferGeometry {
 }
 
 const plantColors: Record<Plant['kind'], number> = {
-  bush: 0x3f6b2c, tree: 0x355e27, palm: 0x4f7d34, fern: 0x4c7f35, reeds: 0x7d8a45, cactus: 0x5d7f3f,
+  bush: 0x3f6b2c, tree: 0x355e27, palm: 0x4f7d34, fern: 0x4c7f35, reeds: 0x7d8a45, cactus: 0x5d7f3f, pine: 0x2c4a33,
 };
 
 function plants(list: Plant[], shadows: boolean) {

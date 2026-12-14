@@ -118,6 +118,26 @@ const paints: Record<Exclude<Mat, 'invisible'>, [Paint, number]> = {
     }
   }, 2],
   asphalt: [(g, n, r) => speckle(g, n, r, '#3c3d40', ['#333437', '#46474a', '#2c2d30'], 3000, 2), 4],
+  snow: [(g, n, r) => { speckle(g, n, r, '#eef3f7', ['#e2e9f0', '#f8fbfd', '#d6dfe8'], 2200, 2); blotches(g, n, r, ['#cfd9e4', '#ffffff'], 18, 22); }, 5],
+  ice: [(g, n, r) => {
+    speckle(g, n, r, '#b9d6e6', ['#a9cadd', '#c9e2ef', '#9fc1d6'], 900, 3);
+    g.strokeStyle = 'rgba(255,255,255,0.45)'; g.lineWidth = 1;
+    for (let i = 0; i < 14; i++) { g.beginPath(); let x = r() * n, y = r() * n; g.moveTo(x, y); for (let k = 0; k < 4; k++) { x += (r() - 0.5) * 40; y += (r() - 0.5) * 40; g.lineTo(x, y); } g.stroke(); }
+  }, 6],
+  stone: [(g, n, r) => {
+    speckle(g, n, r, '#9a948a', ['#8c867c', '#a8a298', '#7f796f'], 1600, 2);
+    g.fillStyle = 'rgba(40,36,30,0.45)';
+    for (let y = 0; y < n; y += n / 4) { g.fillRect(0, y, n, 2); const off = (y / (n / 4)) % 2 ? n / 6 : 0; for (let x = off; x < n; x += n / 3) g.fillRect(x, y, 2, n / 4); }
+    blotches(g, n, r, ['#6f7a5a', '#5f5a50'], 10, 14);
+  }, 3],
+  gravel: [(g, n, r) => speckle(g, n, r, '#6e6862', ['#5a5550', '#857e76', '#4a4642', '#9a928a'], 4200, 3), 3],
+  container: [(g, n, r) => {
+    g.fillStyle = '#d8d8d8'; g.fillRect(0, 0, n, n);
+    for (let x = 0; x < n; x += n / 16) { g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x, 0, n / 32, n); g.fillStyle = 'rgba(255,255,255,0.18)'; g.fillRect(x + n / 32, 0, 2, n); }
+    blotches(g, n, r, ['#7a4a2a', '#9a9a9a'], 10, 10);
+  }, 2.5],
+  glow: [(g, n, r) => speckle(g, n, r, '#ffd890', ['#ffe6b0', '#ffc870'], 400, 3), 2],
+
 };
 
 const cache = new Map<Mat, THREE.MeshLambertMaterial>();
@@ -137,6 +157,8 @@ export function materialFor(mat: Mat): THREE.MeshLambertMaterial {
   tex.anisotropy = 4;
   m = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true });
   if (mat === 'glass') { m.transparent = false; m.emissive = new THREE.Color(0x0b1520); }
+  if (mat === 'glow') { m.emissive = new THREE.Color(0xffb050); m.emissiveIntensity = 1.4; }
+  if (mat === 'snow') m.emissive = new THREE.Color(0x10141a);
   m.userData.shared = true;
   cache.set(mat, m);
   return m;

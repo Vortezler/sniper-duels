@@ -54,8 +54,11 @@ export class PlayerModel {
   /** Muzzle flash light, flashed by `fire()`. */
   private flash: THREE.PointLight;
   private flashT = 0;
+  /** Index into SKINS of the rifle this model carries. */
+  skin: number;
 
-  constructor(ghillie: number[] | null) {
+  constructor(private ghillie: number[] | null, rifleSkin = 0) {
+    this.skin = rifleSkin;
     this.root.add(this.body);
     const hip = BODY.legL.b.y;
     // Legs pivot at the hip.
@@ -101,10 +104,7 @@ export class PlayerModel {
       hand.position.copy(L(arm.b).sub(shoulder));
       this.arms.add(hand);
     }
-    this.rifle = rifleModel();
-    this.rifle.rotation.y = Math.PI; // barrel forward (+z in this frame)
-    this.rifle.position.copy(L(BODY.armR.b).sub(shoulder)).add(new THREE.Vector3(0, 0.075, 0.035));
-    this.arms.add(this.rifle);
+    this.rifle = this.makeRifle();
     this.flash = new THREE.PointLight(0xffc070, 0, 12, 2);
     this.flash.position.copy(this.muzzleLocal());
     this.arms.add(this.flash);
@@ -126,8 +126,26 @@ export class PlayerModel {
       armTufts.position.set(0, -0.05, 0.25);
       tufts(armTufts, 0.12, 0.2, 14, ghillie, 13);
       this.arms.add(armTufts);
-      tufts(this.rifle, 0.05, 0.4, 8, ghillie, 17);
     }
+  }
+
+  private makeRifle() {
+    const rifle = rifleModel(this.skin);
+    rifle.rotation.y = Math.PI; // barrel forward (+z in this frame)
+    rifle.position.copy(L(BODY.armR.b)).sub(new THREE.Vector3(0, BODY.shoulderY, 0)).add(new THREE.Vector3(0, 0.075, 0.035));
+    rifle.traverse(o => { o.castShadow = true; });
+    if (this.ghillie) tufts(rifle, 0.05, 0.4, 8, this.ghillie, 17);
+    this.arms.add(rifle);
+    return rifle;
+  }
+
+  /** Swaps the rifle for one with another skin. */
+  setSkin(skin: number) {
+    if (skin === this.skin) return;
+    this.skin = skin;
+    this.arms.remove(this.rifle);
+    this.rifle.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && !m.geometry.userData.shared) m.geometry.dispose(); });
+    this.rifle = this.makeRifle();
   }
 
   private muzzleLocal() {

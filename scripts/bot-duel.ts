@@ -1,7 +1,7 @@
 // Measures the bot: how long it takes to kill a target standing in the open, strafing, or
 // crouched, at several ranges on the test range, and how it does walking the real maps.
 //   npx tsx scripts/bot-duel.ts
-import type { Command, MapChoice } from '../src/shared/types';
+import { MAP_ROTATION, type Command, type MapChoice } from '../src/shared/types';
 import { initPhysics } from '../src/sim/physics';
 import { Sim } from '../src/sim/world';
 import { Bot } from '../src/sim/bot';
@@ -48,7 +48,11 @@ function trial(range: number, mode: 'still' | 'strafe' | 'crouch') {
   return { kill: !sim.players[0].alive ? sim.time - start : null, firstShot, shots };
 }
 
-for (const mode of ['still', 'strafe', 'crouch'] as const) {
+// `npx tsx scripts/bot-duel.ts --maps` skips the range trials; add map names to pick maps.
+const argv = (globalThis as unknown as { process: { argv: string[] } }).process.argv.slice(2);
+const mapsOnly = argv.includes('--maps');
+const pick = MAP_ROTATION.filter(m => argv.includes(m));
+for (const mode of mapsOnly ? [] : ['still', 'strafe', 'crouch'] as const) {
   for (const range of [40, 80, 120]) {
     const runs = Array.from({ length: 12 }, () => trial(range, mode));
     const kills = runs.filter(r => r.kill !== null).map(r => r.kill!) .sort((a, b) => a - b);
@@ -61,7 +65,7 @@ for (const mode of ['still', 'strafe', 'crouch'] as const) {
 
 // Walking the real maps: the bot alone for 90 s of a round, six times per map; does it move,
 // reach spots and stay on the map? The human crouches at their spawn.
-for (const map of ['skyscrapers', 'jungle', 'desert'] as const) {
+for (const map of pick.length ? pick : MAP_ROTATION) {
   let falls = 0, spots = 0, walked = 0, found = 0, worst = 0;
   for (let run = 0; run < 6; run++) {
     const sim = new Sim({ settings: { map, target: 10, bots: 0 }, names: ['Human', 'Bot'] });

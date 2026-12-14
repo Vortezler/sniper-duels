@@ -2,11 +2,16 @@
 // lobbies and seats, so this is the only pre-match screen.
 import { DEFAULT_TARGET, MAX_BOTS, TARGET_SCORES } from '../shared/constants';
 import type { MapChoice, Settings } from '../shared/types';
+import { SkinPicker } from './skin-picker';
 
 const MAPS: [MapChoice, string, string][] = [
   ['skyscrapers', 'Skyscrapers', 'Rooftops, beams and cranes. Long angles; the gaps are lethal.'],
   ['jungle', 'Jungle', 'Dense trees, cabins and a river. Ghillie suits for everyone.'],
   ['desert', 'Desert Town', 'Adobe houses, a market street and a water tower.'],
+  ['harbour', 'Frozen Harbour', 'Snowy docks, container stacks and an icebreaker locked in the bay.'],
+  ['canyon', 'Red Canyon', 'Mesas, cliff trails and rope bridges over a dry riverbed.'],
+  ['temple', 'Moonlit Temple', 'A stepped pyramid and ruins by night, lit by braziers.'],
+  ['railyard', 'Rail Yard', 'Trains, a footbridge over the tracks and a dusk sky.'],
   ['rotate', 'Rotate', 'A different map each round.'],
 ];
 
@@ -19,7 +24,11 @@ export class SetupPanel {
   private minBots: number;
 
   /** `offline`: no people to wait for, so at least one bot. */
-  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean, offline = false) {
+  /** Everyone picks their own rifle skin here, host or not. */
+  readonly skins: SkinPicker;
+
+  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean, offline = false, skin = 'factory') {
+    this.skins = new SkinPicker(skin);
     this.minBots = offline ? 1 : 0;
     this.choice = { map: 'skyscrapers', target: DEFAULT_TARGET, bots: offline ? 1 : 0 };
     this.players.className = 'setup-players';
@@ -34,7 +43,7 @@ export class SetupPanel {
       p.className = 'setup-wait';
       this.wait = p;
       this.setHostName(hostName);
-      this.root.append(p, this.players);
+      this.root.append(p, this.players, this.skins.root);
       parent.append(this.root);
       return;
     }
@@ -112,7 +121,7 @@ export class SetupPanel {
     start.id = 'start-match';
     start.textContent = 'Start match';
     start.onclick = () => this.onStart?.({ ...this.choice });
-    this.root.append(this.players, maps, score, bots, start);
+    this.root.append(this.players, maps, score, bots, this.skins.root, start);
     parent.append(this.root);
   }
 

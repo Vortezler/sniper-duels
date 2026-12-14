@@ -36,7 +36,7 @@ Each entry says why.
 - **Same-tick deaths** (both players killed by bullets resolved on the same tick, or both fall)
   are a draw and the round is replayed, like the two-minute draw. A bullet still in flight when
   a round ends does nothing.
-- **Rotate** changes map every round in the order Skyscrapers, Jungle, Desert Town.
+- **Rotate** changes map every round in the order Skyscrapers, Jungle, Desert Town, Frozen Harbour, Red Canyon, Moonlit Temple, Rail Yard.
 - **Lag compensation rewind** is the guest's measured round trip plus the 100 ms interpolation
   delay, capped at 200 ms.
 
@@ -109,3 +109,31 @@ The plan made Sniper Duels two-player only. After the first release, bot play wa
 - **Difficulty.** Measured with `npm run bot:duel` (12 runs each on the test range): a player standing in the open is killed in a median of 7–9 s at 40–120 m; a player strafing between shots survives most duels at 80 m and beyond. The request was "not too hard, not too easy"; these numbers are the tuning target, set in the `BOT` constants.
 - **Moving.** A walking graph (`src/sim/nav.ts`): 1 m cells, floors found by down-casts against the physics world, links for walking (a 0.45 m step, or a ramp with floor all the way), jumping up to 1.1 m and dropping. Columns and links are built a slice per tick so route searches never stall a frame (worst tick under 6 ms in the measurements). Near drops it slows down and keeps away from open sides; it skips spots that are a long way round, hops when stuck and replans. No falls in 30 measured Skyscrapers rounds.
 - **Behaviour.** Walk to a firing spot on its side, watch the far side's spots and high points for 6–12 s (sometimes crouched, sometimes scoped), move on. After 45 s without contact it also considers spots on the far side, after 80 s only those, so rounds do not stall into draws.
+
+## Free-for-all, more players and bots (added after the plan)
+
+Asked for: random spawns each round on every map, a choice of how many bots and players to face, at most 4 real players from Game Hub and as many bots as the host wants.
+
+- **Free-for-all.** With more than two players there are no sides, so the duel's rules became: last player standing wins the round (+1), timeout or everyone down together replays it, first to the target wins. Slot 0 is the host, then the other people in Game Hub's order, then the bots.
+- **Bots: up to 28, not unlimited.** The protocol carries at most 32 slots (4 people + 28 bots). Past that a 160 × 120 m map has no room to spawn everyone apart, snapshots outgrow the hub relay's 16 000-character envelope, and the host's bots cost more than a tick allows. Measured with 28 bots: under 0.3 ms a tick on average for all of them, worst tick about 8 ms.
+- **Random spawns** (`src/sim/spawns.ts`). Candidates are the map's spawns and firing spots plus open floor 4 and 8 m around them that passes the same standing checks the map checks use. Each round picks spread-out spots (farthest first, with some randomness), preferring ones out of sight of each other, and faces each player toward the middle.
+- **People leaving.** A guest who leaves mid-match is dropped from the match ("X left") and the rest play on; if that leaves one player, they take the round. Late joiners wait for the next match.
+- **Round length** grows with the number of players: 120 s plus 15 s per player beyond two, at most 240 s.
+- **Game Hub** rooms hold 2–4 people. The hub gives the game opaque member keys (a hash of lobby and user), never user ids; setup messages and relay packets arrive tagged with the sender's key. The host connects to each guest separately over WebRTC; on the relay the host publishes once on a lane every guest reads and each guest has its own lane only the host reads.
+
+## Controls, slide and magazine (added after the plan)
+
+- **Crouch is Shift**, no longer Ctrl or C: Ctrl+W closes the tab, and a page cannot stop it except in full screen with the Keyboard Lock API, which only Chromium has and which a cross-origin iframe (Game Hub) may not get. So the game also goes full screen on click (a setting, on by default) and asks for the lock where it can, but the default binds no longer depend on it.
+- **Slide on C**: tap while running (at least 4.6 m/s, on the ground, unscoped). It boosts to at least 8.6 m/s in a crouch, slows by 6.5 m/s² with 1.2 rad/s of steering, ends below 2.6 m/s or after 0.85 s, and has a 1.6 s cooldown. Jumping out keeps the speed. It is part of the shared movement code, so guests predict it like any other movement.
+- **Magazine: 3 rounds** (was 5).
+
+## More maps and rifle skins (added after the plan)
+
+Asked for: more maps, each different from the others, and gun skins.
+
+- **Four new maps**, each with its own look, layout and way of moving: **Frozen Harbour** (snow and ice, an icebreaker frozen in the bay, container stacks, a crane cab reached by a walkway), **Red Canyon** (three heights: canyon floor, ledges and mesas, joined by cliff trails, rope bridges and an arch over a pillar), **Moonlit Temple** (the first night map: a stepped pyramid, colonnades and ruins, lit by braziers) and **Rail Yard** (dusk; trains as moving-looking cover on five tracks, a footbridge over everything). They use the same kit and rules as the first three (mirror-symmetric halves, 160 × 120 m, at least 8 firing spots a side) and pass every map check and the bot walks (no falls).
+- **New building pieces** in `kit.ts`: `stairBlock` (a solid building with a roof stair), `container`, `pine` and `peak` (backdrop mountains), and materials for snow, ice, stone, gravel, containers and glowing lamps. Everything is still drawn from code: nothing downloaded.
+- **Night lighting** was tuned until a player at 50 m is visible through the scope but not obvious without it.
+- **Bot route searches** now stop after working out 400 unbuilt spots, keeping what they built. A bot's first route across Rail Yard's unbuilt ground took 96 ms in one countdown tick; now no tick goes over about 13 ms.
+- **Rifle skins** (`src/render/skins.ts`): 13 including the original. Each repaints the rifle's own texture with a pattern computed in the shader from the model's position (so it sticks to the rifle), keeping the texture's light and dark detail. Several glow. Metalness stays low because the scene has no reflection map, and metal there only darkens.
+- **Skins are seen by everyone.** A guest sends its skin with its commands and the host sends every slot's skin in snapshots; bots get a spread of skins. The skin is a cosmetic choice, saved in the browser; it changes nothing about the rifle.

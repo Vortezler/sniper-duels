@@ -140,7 +140,7 @@ export class Effects {
   }
 
   impact(at: Vec3, normal: Vec3, mat: string) {
-    const count = mat === 'grass' || mat === 'dirt' || mat === 'sand' || mat === 'mud' ? 14 : 9;
+    const count = mat === 'grass' || mat === 'dirt' || mat === 'sand' || mat === 'mud' || mat === 'snow' || mat === 'gravel' ? 14 : 9;
     this.dust.emit(at, normal, count, 2.2, 0.9);
   }
 

@@ -4,9 +4,9 @@ export interface Vec3 {
   z: number;
 }
 
-export type MapId = 'skyscrapers' | 'jungle' | 'desert' | 'range';
-export type MapChoice = 'skyscrapers' | 'jungle' | 'desert' | 'rotate' | 'range';
-export const MAP_ROTATION: MapId[] = ['skyscrapers', 'jungle', 'desert'];
+export type MapId = 'skyscrapers' | 'jungle' | 'desert' | 'harbour' | 'canyon' | 'temple' | 'railyard' | 'range';
+export type MapChoice = 'skyscrapers' | 'jungle' | 'desert' | 'harbour' | 'canyon' | 'temple' | 'railyard' | 'rotate' | 'range';
+export const MAP_ROTATION: MapId[] = ['skyscrapers', 'jungle', 'desert', 'harbour', 'canyon', 'temple', 'railyard'];
 
 export type Phase = 'setup' | 'countdown' | 'live' | 'result' | 'finished';
 export type HitGroup = 'head' | 'body';

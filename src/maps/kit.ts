@@ -188,3 +188,67 @@ export function span(a: Rect, x1: number, z1: number, b: Rect, x2: number, z2: n
   if (angle > 38) throw new Error(`span: ${angle.toFixed(1)}° is too steep (${x1}, ${z1}) → (${x2}, ${z2})`);
   return walk(p1.x, a.h, p1.z, p2.x, b.h, p2.z, width, mat, 0.35, color);
 }
+
+/**
+ * A solid block building (no inside) with a flat roof at `y + h` and an outside stair ramp
+ * along one side, up to the roof. The stair ends at the east (n/s sides) or south (e/w sides)
+ * end of that side, beside the roof, so a player steps across onto it. An optional parapet
+ * runs along the side opposite the stair.
+ */
+export function stairBlock(x: number, z: number, w: number, d: number, h: number, mat: Mat, stair: Side, opts: {
+  y?: number; color?: number; roof?: Mat; roofColor?: number; parapet?: number; stairMat?: Mat; stairColor?: number;
+} = {}): { solids: Solid[]; ramps: Ramp[] } {
+  const y = opts.y ?? 0;
+  const solids: Solid[] = [
+    box(x, y, z, w, h - 0.25, d, mat, { color: opts.color }),
+    box(x, y + h - 0.25, z, w + 0.2, 0.25, d + 0.2, opts.roof ?? mat, { color: opts.roofColor ?? opts.color }),
+  ];
+  const along = stair === 'n' || stair === 's' ? w : d;
+  const run = Math.min(along - 0.4, h * 1.8);
+  if (h / run > 0.62) throw new Error(`stairBlock: stair too steep at (${x}, ${z})`);
+  const sm = opts.stairMat ?? mat, sc = opts.stairColor ?? opts.color;
+  const ramps: Ramp[] = [];
+  if (stair === 'n' || stair === 's') {
+    const rz = stair === 'n' ? z - d / 2 - 0.1 - 0.75 : z + d / 2 + 0.1 + 0.75;
+    ramps.push(ramp(x + w / 2 - run / 2, y, rz, run, h, 1.5, 'E', sm, sc));
+  } else {
+    const rx = stair === 'w' ? x - w / 2 - 0.1 - 0.75 : x + w / 2 + 0.1 + 0.75;
+    ramps.push(ramp(rx, y, z + d / 2 - run / 2, 1.5, h, run, 'S', sm, sc));
+  }
+  const p = opts.parapet;
+  if (p) {
+    const t = 0.25;
+    if (stair === 'n') solids.push(box(x, y + h, z + d / 2 - t / 2, w, p, t, mat, { color: opts.color }));
+    if (stair === 's') solids.push(box(x, y + h, z - d / 2 + t / 2, w, p, t, mat, { color: opts.color }));
+    if (stair === 'e') solids.push(box(x - w / 2 + t / 2, y + h, z, t, p, d, mat, { color: opts.color }));
+    if (stair === 'w') solids.push(box(x + w / 2 - t / 2, y + h, z, t, p, d, mat, { color: opts.color }));
+  }
+  return { solids, ramps };
+}
+
+/** A shipping container (2.6 m tall), `len` long along x or z. */
+export const container = (x: number, y: number, z: number, along: 'x' | 'z', len: number, color: number): Solid =>
+  along === 'x' ? box(x, y, z, len, 2.6, 2.5, 'container', { color }) : box(x, y, z, 2.5, 2.6, len, 'container', { color });
+
+/** A pine tree: a solid trunk and a conical crown that blocks sight. */
+export const pine = (x: number, z: number, s: number, y = 0, color?: number): { solid: Solid; plant: Plant } => ({
+  solid: cyl(x, y - 0.3, z, Math.max(0.3, s * 0.05), s * 0.6 + 0.3, 'bark', { color: 0x5a4030 }),
+  plant: { kind: 'pine', x, y, z, s, color },
+});
+
+/**
+ * A distant mountain for scenery: stacked boxes, each smaller, turned and tipped a little,
+ * which reads as a rough peak from afar. `cap` paints the top layers (snow).
+ */
+export function peak(x: number, z: number, s: number, color: number, random: () => number, cap?: { mat: Mat; color: number }): Solid[] {
+  const out: Solid[] = [];
+  const layers = 5;
+  for (let k = 0; k < layers; k++) {
+    const f = 1 - k / layers;
+    const w = s * f * (0.9 + random() * 0.3), d = s * f * (0.8 + random() * 0.4);
+    const top = k >= layers - 2 && cap;
+    out.push(box(x + (random() - 0.5) * s * 0.1, -s * 0.15 + k * s * 0.2, z + (random() - 0.5) * s * 0.1, w, s * 0.32, d,
+      top ? cap.mat : 'rock', { rot: random() * Math.PI, tilt: (random() - 0.5) * 0.25, color: top ? cap.color : color }));
+  }
+  return out;
+}

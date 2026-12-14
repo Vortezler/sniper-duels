@@ -3,7 +3,7 @@ import type { MapId, Vec3 } from '../shared/types';
 export type Mat =
   | 'concrete' | 'roof' | 'metal' | 'rust' | 'facade' | 'glass' | 'wood' | 'plank' | 'adobe'
   | 'plaster' | 'sand' | 'dirt' | 'grass' | 'mud' | 'bark' | 'rock' | 'tile' | 'cloth' | 'brick'
-  | 'asphalt' | 'invisible';
+  | 'asphalt' | 'snow' | 'ice' | 'stone' | 'gravel' | 'container' | 'glow' | 'invisible';
 
 /**
  * A solid block. `y` is the bottom of the unrotated block (its centre is y + h/2). It turns
@@ -41,7 +41,7 @@ export interface Ramp {
  * `s` is the overall size in metres; the sight volume is a sphere at the crown.
  */
 export interface Plant {
-  kind: 'bush' | 'tree' | 'palm' | 'fern' | 'reeds' | 'cactus';
+  kind: 'bush' | 'tree' | 'palm' | 'fern' | 'reeds' | 'cactus' | 'pine';
   x: number;
   y: number;
   z: number;
@@ -114,5 +114,6 @@ export function plantSight(p: Plant) {
     case 'fern': return { c: { x: p.x, y: p.y + p.s * 0.35, z: p.z }, r: p.s * 0.5 };
     case 'reeds': return { c: { x: p.x, y: p.y + p.s * 0.5, z: p.z }, r: p.s * 0.45 };
     case 'cactus': return { c: { x: p.x, y: p.y + p.s * 0.5, z: p.z }, r: p.s * 0.15 };
+    case 'pine': return { c: { x: p.x, y: p.y + p.s * 0.45, z: p.z }, r: p.s * 0.22 };
   }
 }

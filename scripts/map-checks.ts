@@ -3,7 +3,7 @@
 // onto ledges, dropping down and jumping short gaps) from both spawns. Run by
 // scripts/check-maps.ts and tests/maps.test.ts.
 import { PLAYER } from '../src/shared/constants';
-import type { MapId, Vec3 } from '../src/shared/types';
+import { MAP_ROTATION, type MapId, type Vec3 } from '../src/shared/types';
 import { getMap } from '../src/maps';
 import { plantSight, type MapDef } from '../src/maps/types';
 import { initPhysics, PhysicsWorld } from '../src/sim/physics';
@@ -153,7 +153,7 @@ export function checkMap(map: MapDef): MapReport {
   return { id: map.id, errors, notes };
 }
 
-export async function checkAll(ids: MapId[] = ['skyscrapers', 'jungle', 'desert']) {
+export async function checkAll(ids: MapId[] = MAP_ROTATION) {
   await initPhysics();
   return ids.map(id => checkMap(getMap(id)));
 }

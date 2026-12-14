@@ -16,6 +16,7 @@ import { Bot } from './sim/bot';
 import { buildMapScene, followSun, type MapScene } from './render/scene';
 import { PlayerModel } from './render/player-model';
 import { loadRifle, ViewModel } from './render/rifle';
+import { SKINS, skinIndex } from './render/skins';
 import { Glint, glintStrength } from './render/glint';
 import { Effects, type Tracer } from './render/effects';
 import { Audio } from './audio';
@@ -24,7 +25,7 @@ import { Hud } from './ui/hud';
 import { ScopeOverlay } from './ui/scope';
 import { SetupPanel } from './ui/setup';
 import { ResultsPanel } from './ui/results';
-import { loadPrefs, PausePanel, type Prefs } from './ui/settings';
+import { loadPrefs, PausePanel, type Prefs, savePrefs } from './ui/settings';
 
 const r5 = (n: number) => Math.round(n * 100000) / 100000;
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -44,6 +45,8 @@ interface GuestState {
   ack: number;
   rtt: number;
   lastPacket: number;
+  /** Rifle skin the guest last told us. */
+  skin: number;
 }
 
 export interface GameOptions {
@@ -92,6 +95,8 @@ export class Game {
 
   // Shared view state.
   private names: string[];
+  /** Per slot: rifle skin (index into SKINS). */
+  private skins: number[] = [];
   private round: RoundView | null = null;
   private replay: Replay | null = null;
   private lastPhase = '';
@@ -171,7 +176,8 @@ export class Game {
     this.input = new Input(this.renderer.domElement);
     this.hud = new Hud(this.root);
     this.scope = new ScopeOverlay(this.root);
-    this.setup = new SetupPanel(this.root, this.host, this.names[0] ?? 'the host', this.dev, !!this.transport.offline);
+    this.setup = new SetupPanel(this.root, this.host, this.names[0] ?? 'the host', this.dev, !!this.transport.offline, this.prefs.skin);
+    this.setup.skins.onPick = id => this.pickSkin(id);
     this.setup.setPlayers(this.names);
     this.setup.onStart = settings => this.startMatch(settings);
     this.results = new ResultsPanel(this.root, this.host, this.transport.exitUrl, this.transport.exitLabel);
@@ -183,7 +189,9 @@ export class Game {
     this.pause.onResume = () => this.capture();
     this.pause.onLeave = () => this.leave();
     this.pause.onChange = p => {
+      const skinChanged = p.skin !== this.prefs.skin;
       this.prefs = p;
+      if (skinChanged) { this.setup.skins.set(p.skin); this.applyOwnSkin(); }
       this.audio.setVolume(p.volume);
       if (!p.fullscreen) this.input.exitFullscreen();
     };
@@ -208,8 +216,8 @@ export class Game {
     this.transport.onRoster = () => this.rosterChanged();
 
     void loadRifle(opts.base).then(() => {
-      if (!this.view) this.view = new ViewModel(this.camera);
-      else this.view.replaceModel();
+      if (!this.view) this.view = new ViewModel(this.camera, skinIndex(this.prefs.skin));
+      else this.view.replaceModel(skinIndex(this.prefs.skin));
       this.rebuildModels();
     });
 
@@ -314,8 +322,11 @@ export class Game {
     this.keys.forEach((key, slot) => {
       if (!key) return;
       this.guests.set(key, { key, slot, queue: [], last: null, seq: -1, fires: [], fireSeen: 0, ack: 0,
-        rtt: old.get(key)?.rtt ?? 0.1, lastPacket: 0 });
+        rtt: old.get(key)?.rtt ?? 0.1, lastPacket: 0, skin: old.get(key)?.skin ?? 0 });
     });
+    // Skins: mine, each guest's, and a spread of skins for the bots.
+    this.skins = this.names.map((_, slot) => slot === 0 ? skinIndex(this.prefs.skin)
+      : this.keys[slot] ? this.guests.get(this.keys[slot])?.skin ?? 0 : 1 + ((slot * 5) % (SKINS.length - 1)));
     this.models = [];
     this.rebuildModels();
     this.replay = null;
@@ -410,11 +421,34 @@ export class Game {
     this.rebuildModels();
   }
 
+  /** My skin from the setup screen's picker (the pause screen's goes through its onChange). */
+  private pickSkin(id: string) {
+    this.prefs = { ...this.prefs, skin: id };
+    savePrefs(this.prefs);
+    this.pause.prefs = this.prefs;
+    this.pause.skins.set(id);
+    this.applyOwnSkin();
+  }
+
+  private applyOwnSkin() {
+    const k = skinIndex(this.prefs.skin);
+    this.view?.replaceModel(k);
+    if (this.host && this.skins.length) {
+      this.skins[0] = k;
+      this.applySkins();
+    }
+  }
+
+  /** Puts each player's chosen skin on their model's rifle. */
+  private applySkins() {
+    this.models.forEach((m, i) => m.setSkin(this.skins[i] ?? 0));
+  }
+
   private rebuildModels() {
     if (!this.map) return;
     for (const m of this.models) { this.scene.remove(m.root); m.dispose(); }
     const colors = this.map.ghillie ? this.map.ghillieColors ?? [0x3f5f2a, 0x55703a, 0x2f4421] : null;
-    this.models = this.names.map(() => new PlayerModel(colors));
+    this.models = this.names.map((_, i) => new PlayerModel(colors, this.skins[i] ?? 0));
     for (const m of this.models) this.scene.add(m.root);
     this.stepDist = this.names.map(() => 0);
     this.lastPos = this.names.map(() => ({ x: 0, y: 0, z: 0 }));
@@ -558,7 +592,7 @@ export class Game {
     });
     const snap: Snapshot = {
       t: 'snap', matchId: sim.matchId, seed: sim.seed, tick: sim.tick, keys: this.keys, acks,
-      hostTime: performance.now(), names: this.names, round: this.round!, players: sim.players.map(view), events,
+      hostTime: performance.now(), names: this.names, skins: this.skins, round: this.round!, players: sim.players.map(view), events,
     };
     const packet = encodeSnapshot(snap);
     if (packetFits(packet)) this.transport.send(packet);
@@ -585,6 +619,11 @@ export class Game {
     g.fires.sort((a, b) => a.id - b.id);
     g.fires = g.fires.slice(0, 5);
     g.ack = p.ack;
+    if (p.skin !== undefined && p.skin !== g.skin && p.skin < SKINS.length) {
+      g.skin = p.skin;
+      this.skins[g.slot] = p.skin;
+      this.applySkins();
+    }
     if (p.echo > 0) {
       const sample = (performance.now() - p.echo - p.hold) / 1000;
       if (sample >= 0 && sample < 2) g.rtt += (sample - g.rtt) * 0.2;
@@ -635,7 +674,7 @@ export class Game {
     if (this.gtick % every === 0) {
       this.transport.send(encodeCommands({
         t: 'cmd', cmds: this.sentCommands, fires: this.fires.slice(0, 5), ack: this.lastEvent,
-        echo: this.hostTime, hold: this.hostTime ? performance.now() - this.hostTimeAt : 0,
+        echo: this.hostTime, hold: this.hostTime ? performance.now() - this.hostTimeAt : 0, skin: skinIndex(this.prefs.skin),
       }));
     }
   }
@@ -645,6 +684,7 @@ export class Game {
     if (!s) return;
     const now = performance.now();
     this.names = s.names;
+    if (s.skins) this.skins = s.skins.map(k => (k < SKINS.length ? k : 0));
     this.setup.setHostName(this.names[0]);
     if (s.round.phase === 'setup') this.setup.setPlayers(s.names);
     this.hostTime = s.hostTime;
@@ -670,6 +710,7 @@ export class Game {
       this.rebuildModels();
       if (this.physics && this.local) this.local.name = s.names[slot];
     }
+    this.applySkins();
     this.setup.hidden = true;
     this.loadMap(s.round.map);
     const me = this.local!, physics = this.physics!;

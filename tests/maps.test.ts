@@ -3,6 +3,7 @@ import { checkAll } from '../scripts/map-checks';
 import { getMap } from '../src/maps';
 import { initPhysics, PhysicsWorld } from '../src/sim/physics';
 import { span } from '../src/maps/kit';
+import { MAP_ROTATION } from '../src/shared/types';
 
 describe('maps', () => {
   it('pass the map checks (spawns, sightlines, firing spots, reachability)', async () => {
@@ -10,7 +11,7 @@ describe('maps', () => {
   }, 60_000);
 
   it('are the same on both sides', () => {
-    for (const id of ['skyscrapers', 'jungle', 'desert'] as const) {
+    for (const id of MAP_ROTATION) {
       const m = getMap(id);
       const a = m.spawns[0], b = m.spawns[1];
       expect([b.x, b.y, b.z], id).toEqual([-a.x, a.y, -a.z]);

@@ -4,8 +4,8 @@ import { NET, PLAYER, RIFLE } from '../shared/constants';
 import type { Command, FireRequest, GameEvent, MapChoice, MapId, Phase, PlayerView, RoundView, Vec3 } from '../shared/types';
 
 const PHASES: Phase[] = ['setup', 'countdown', 'live', 'result', 'finished'];
-const MAPS: MapId[] = ['skyscrapers', 'jungle', 'desert', 'range'];
-const CHOICES: MapChoice[] = ['skyscrapers', 'jungle', 'desert', 'rotate', 'range'];
+const MAPS: MapId[] = ['skyscrapers', 'jungle', 'desert', 'harbour', 'canyon', 'temple', 'railyard', 'range'];
+const CHOICES: MapChoice[] = ['skyscrapers', 'jungle', 'desert', 'harbour', 'canyon', 'temple', 'railyard', 'rotate', 'range'];
 
 const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const num = (v: unknown, limit = 1e7): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= limit;
@@ -27,6 +27,8 @@ export interface CommandPacket {
   /** Host time echoed back, and how long the guest held it (ms), for the round trip. */
   echo: number;
   hold: number;
+  /** The guest's rifle skin (index into SKINS). */
+  skin?: number;
 }
 
 export function encodeCommands(p: CommandPacket) {
@@ -35,7 +37,7 @@ export function encodeCommands(p: CommandPacket) {
     c: p.cmds.map(c => [c.seq, r3(c.moveX), r3(c.moveZ), r5(c.yaw), r5(c.pitch),
       (c.jump ? 1 : 0) | (c.crouch ? 2 : 0) | (c.reload ? 4 : 0) | (c.slide ? 8 : 0), c.zoom]),
     f: p.fires.map(f => [f.id, r5(f.yaw), r5(f.pitch), f.seq]),
-    a: p.ack, e: Math.round(p.echo), h: Math.round(p.hold),
+    a: p.ack, e: Math.round(p.echo), h: Math.round(p.hold), ...(p.skin ? { s: p.skin } : {}),
   };
 }
 
@@ -55,7 +57,7 @@ export function decodeCommands(v: unknown): CommandPacket | null {
       || !int(f[3], 0, 2 ** 31)) return null;
     fires.push({ id: f[0], yaw: f[1] % (2 * Math.PI), pitch: f[2], seq: f[3] });
   }
-  return { t: 'cmd', cmds, fires, ack: v.a, echo: v.e, hold: v.h };
+  return { t: 'cmd', cmds, fires, ack: v.a, echo: v.e, hold: v.h, skin: int(v.s, 0, 63) ? v.s : 0 };
 }
 
 // ------------------------------------------------------------------ host → guest
@@ -74,6 +76,8 @@ export interface Snapshot {
   acks: [number, number][];
   hostTime: number;
   names: string[];
+  /** Per slot: rifle skin (index into SKINS). */
+  skins?: number[];
   round: RoundView;
   players: PlayerView[] | null;
   events: GameEvent[];
@@ -83,7 +87,7 @@ export function encodeSnapshot(s: Snapshot) {
   const r = s.round;
   return {
     t: 'snap', m: s.matchId, sd: s.seed, k: s.tick, ky: s.keys, a: s.acks, ht: Math.round(s.hostTime),
-    n: s.names,
+    n: s.names, ...(s.skins ? { sk: s.skins } : {}),
     r: [r.phase, r.number, r3(r.left), r.map, r.score, r.target, r.choice, r.winner, r.result, r.limit],
     p: s.players?.map(p => [r3(p.x), r3(p.y), r3(p.z), r3(p.vx), r3(p.vy), r3(p.vz), r3(p.yaw), r3(p.pitch),
       (p.crouch ? 1 : 0) | (p.ground ? 2 : 0) | (p.alive ? 4 : 0), p.zoom, p.hp, p.ammo, r3(p.reloadLeft),
@@ -167,6 +171,7 @@ export function decodeSnapshot(v: unknown): Snapshot | null {
   return {
     t: 'snap', matchId: v.m, seed: v.sd, tick: v.k, keys: v.ky as string[], acks: v.a as [number, number][], hostTime: v.ht,
     names: v.n.map(name),
+    skins: Array.isArray(v.sk) && v.sk.length === v.n.length && v.sk.every((k: unknown) => int(k, 0, 63)) ? v.sk as number[] : undefined,
     round: { phase: r[0], number: r[1], left: r[2], map: r[3], score: r[4] as number[], target: r[5],
       choice: r[6], winner: r[7], result: String(r[8]).slice(0, 120), limit: r[9] },
     players, events,

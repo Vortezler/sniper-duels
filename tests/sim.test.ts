@@ -259,7 +259,7 @@ describe('rounds', () => {
       advance(m, ROUND.result + 0.01);
       seen.push(m.map);
     }
-    expect(seen).toEqual(['skyscrapers', 'jungle', 'desert', 'skyscrapers']);
+    expect(seen).toEqual(['skyscrapers', 'jungle', 'desert', 'harbour']);
   });
 });
 

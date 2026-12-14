@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTFParser } from 'three/addons/loaders/GLTFLoader.js';
 import { RIFLE } from '../shared/constants';
+import { SKINS, skinMaterial } from './skins';
 
 const FIT = { file: 'bolt_action_sniper_rifle', length: 1.18, grip: [-0.05, 0.316] as const };
 /** Where the fitted model puts the pistol grip (matches CS Web's GRIP). */
@@ -73,8 +74,8 @@ function fallback() {
   return g;
 }
 
-/** A fitted copy: barrel along -z, pistol grip at the origin's GRIP point. */
-export function rifleModel(): THREE.Object3D {
+/** A fitted copy: barrel along -z, pistol grip at the origin's GRIP point. `skin` indexes SKINS. */
+export function rifleModel(skin = 0): THREE.Object3D {
   if (!source) return fallback();
   const inner = source.clone(true);
   const turn = new THREE.Group();
@@ -89,6 +90,17 @@ export function rifleModel(): THREE.Object3D {
   box.setFromObject(turn);
   const c = box.getCenter(new THREE.Vector3());
   turn.position.set(-c.x, -c.y + GRIP.y - FIT.grip[0], -c.z + GRIP.z - FIT.grip[1]);
+  const look = SKINS[skin] ?? SKINS[0];
+  if (look.pattern) {
+    turn.updateMatrixWorld(true);
+    const scale = new THREE.Vector3();
+    inner.traverse(o => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.getWorldScale(scale);
+      mesh.material = skinMaterial(mesh.material as THREE.Material, look, scale.x); // scale.x: metres per model unit
+    });
+  }
   outer.add(turn);
   return outer;
 }
@@ -102,20 +114,25 @@ export const LENS = new THREE.Vector3(0, 0.07, -0.33);
 export class ViewModel {
   readonly root = new THREE.Group();
   private gun: THREE.Object3D;
+  private skin = 0;
   private kick = 0;
   private sway = 0;
 
-  constructor(camera: THREE.Camera) {
-    this.gun = rifleModel();
+  constructor(camera: THREE.Camera, skin = 0) {
+    this.skin = skin;
+    this.gun = rifleModel(skin);
     this.gun.traverse(o => { o.castShadow = false; if ((o as THREE.Mesh).isMesh) o.renderOrder = 5; });
     this.root.add(this.gun);
     this.root.scale.setScalar(0.62);
     camera.add(this.root);
   }
 
-  replaceModel() {
+  /** Rebuilds the rifle (after the model loads, or with another skin). */
+  replaceModel(skin = this.skin) {
+    this.skin = skin;
     this.root.remove(this.gun);
-    this.gun = rifleModel();
+    this.gun = rifleModel(skin);
+    this.gun.traverse(o => { o.castShadow = false; if ((o as THREE.Mesh).isMesh) o.renderOrder = 5; });
     this.root.add(this.gun);
   }
 

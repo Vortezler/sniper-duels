@@ -98,3 +98,22 @@ legend { font-weight: 600; margin-bottom: 8px; color: var(--dim); text-transform
 .results-table li.me { color: var(--accent); }
 .hud-replay { position: absolute; top: 18%; left: 50%; transform: translateX(-50%); font-size: 14px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--accent); }
 .scope { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+
+/* Map list in two columns when there is room. */
+.setup fieldset:has(.choice) { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+.setup fieldset:has(.choice) legend { grid-column: 1 / -1; }
+.setup fieldset:has(.choice) .choice { margin: 0; }
+
+/* Rifle skins. */
+.skin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
+.skin-choice { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.skin-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.skin-choice:has(input:checked) { border-color: var(--accent); background: rgba(227, 179, 90, 0.1); }
+.skin-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.skin-choice .swatch { width: 100%; height: 22px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15); }
+.skin-choice .skin-name { font-size: 11px; color: var(--dim); text-align: center; line-height: 1.2; }
+.skin-choice:has(input:checked) .skin-name { color: inherit; }
+.pause fieldset.skins { margin: 4px 0 0; }
+.pause .skins legend { margin-bottom: 6px; }
+.pause label.skin-choice { display: flex; grid-template-columns: none; }
+.panel.setup { width: min(640px, calc(100% - 32px)); }
