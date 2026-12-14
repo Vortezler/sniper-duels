@@ -43,7 +43,7 @@ const half: Solid[] = [
   box(0, 28, -34, 2.4, 1.2, 2.4, 'rust'), // jib counterweight
 
   // B1 (spawn roof): stair hut, AC units, low wall.
-  ...hut(-61, 30, -27, 3, 6, 3),
+  ...hut(-71, 30, -30, 3, 6, 3),
   ...acUnit(-70, 30, -36),
   ...acUnit(-56.5, 30, -32, Math.PI / 2),
   box(-58, 30, -21, 5, 1.1, 0.3, 'concrete'),

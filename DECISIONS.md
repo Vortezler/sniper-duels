@@ -80,3 +80,21 @@ Each entry says why.
   the local dev transport now does the same). The guest takes the host's round, ammo and shot
   counter from the next snapshot, so its next shot is accepted. A host reload, or either
   player choosing to leave, ends the match, as in CS Web.
+
+## Hub integration
+
+- **Hub branch `add-sniper-duels`** is a separate git worktree (`Game-Hub-sniper-duels`) cut from
+  the hub's `main`, because the main checkout had uncommitted Prop Hunt work on another branch.
+  It is committed locally only; pushing it and opening the pull request wait for the go-ahead.
+- **No local Supabase run.** Docker is not installed on this machine, so the migration,
+  `npm run test:sniper-duels` and the hub browser spec were written but not run. The hub's own
+  unit tests pass and the hub builds with the flag on (the CSP `frame-src` lists the game).
+- **Fake hub harness** (`npm run fake-hub`, `scripts/fake-hub.mjs`) stands in for the lobby page
+  on the allowed local hub origin `http://127.0.0.1:4175`. It does the hub's half of the launch
+  handshake, passes connection setup between the two frames and relays packets with the hub
+  relay's checks and rate limit. With it, both a direct WebRTC match and a relay match (`?relay=1`)
+  started, and a guest frame reload rejoined the running match on both, with nothing dropped by
+  the rate limit.
+- **Catalog ships with `playable=false`**, as the plan says; a later migration enables it.
+- **The game answers the hub only after physics has loaded**, so a quick reconnect cannot open
+  the connection before the game listens (found with the harness: a stale "Connecting" banner).

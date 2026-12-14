@@ -28,8 +28,11 @@ function notice(message: string, link?: { href: string; text: string }) {
   return { panel, p };
 }
 
-async function play(transport: Transport, start?: () => void) {
-  await initPhysics();
+// The game must attach its transport handlers in the same task the transport arrives in, or a
+// quick reconnect could open before it listens, so physics is loaded before connecting.
+const physicsReady = initPhysics();
+
+function play(transport: Transport, start?: () => void) {
   const game = new Game(app, { transport, base, dev: import.meta.env.DEV });
   start?.();
   window.addEventListener('pagehide', event => {
@@ -38,19 +41,21 @@ async function play(transport: Transport, start?: () => void) {
 }
 
 const params = new URLSearchParams(location.search);
-const launch = connectHubLaunch();
-if (launch) {
+if (new URLSearchParams(location.hash.slice(1)).has('game-hub')) {
   const { panel, p } = notice('Connecting to Game Hub…');
   try {
-    const transport = await launch;
+    // Answer the hub only once the game can start straight away.
+    await physicsReady;
+    const transport = await connectHubLaunch()!;
     panel.remove();
-    await play(transport);
+    play(transport);
   } catch (error) {
     p.textContent = error instanceof Error ? error.message : 'The match could not open.';
   }
 } else if (import.meta.env.DEV && params.get('dev') === 'local') {
+  await physicsReady;
   const transport = new LocalTransport(params);
-  await play(transport, () => transport.start());
+  play(transport, () => transport.start());
 } else {
   notice('Sniper Duels is a two-player match. Create or join a lobby in Game Hub, start the match, then choose Open match.',
     { href: hubUrl(), text: 'Open Game Hub' });

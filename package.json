@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check:maps": "tsx scripts/check-maps.ts",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "fake-hub": "node scripts/fake-hub.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",
