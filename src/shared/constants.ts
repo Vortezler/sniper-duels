@@ -75,7 +75,8 @@ export const NET = {
   lagCompCap: 0.2,
   /** Commands repeated in each guest packet so a lost packet costs nothing. */
   commandRedundancy: 10,
-  maxPacket: 16000,
+  /** Leaves room for the relay envelope under the hub relay's 16000-character limit. */
+  maxPacket: 15000,
   /** Host tolerance for guest bolt and reload timing. */
   timingSlack: 8 * (1 / 64),
 } as const;

@@ -1,0 +1,109 @@
+// Score, health, ammo, timer, banners and hit markers. Names are always set with
+// textContent. There are never name tags or outlines on players.
+import { RIFLE } from '../shared/constants';
+import type { RoundView } from '../shared/types';
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, parent?: HTMLElement) {
+  const e = document.createElement(tag);
+  e.className = className;
+  parent?.append(e);
+  return e;
+}
+
+export class Hud {
+  readonly root: HTMLDivElement;
+  private nameA: HTMLSpanElement;
+  private nameB: HTMLSpanElement;
+  private score: HTMLSpanElement;
+  private sub: HTMLDivElement;
+  private banner: HTMLDivElement;
+  private bannerSmall: HTMLDivElement;
+  private cross: HTMLDivElement;
+  private marker: HTMLDivElement;
+  private health: HTMLDivElement;
+  private healthBar: HTMLDivElement;
+  private ammo: HTMLDivElement;
+  private ammoState: HTMLDivElement;
+  private status: HTMLDivElement;
+  private damage: HTMLDivElement;
+  private replay: HTMLDivElement;
+  private markerT = 0;
+  private damageT = 0;
+  private pips: HTMLSpanElement[] = [];
+
+  constructor(parent: HTMLElement) {
+    this.root = el('div', 'hud', parent);
+    const top = el('div', 'hud-top', this.root);
+    const line = el('div', 'hud-scoreline', top);
+    this.nameA = el('span', 'hud-name', line);
+    this.score = el('span', 'hud-score', line);
+    this.nameB = el('span', 'hud-name', line);
+    this.sub = el('div', 'hud-sub', top);
+    this.banner = el('div', 'hud-banner', this.root);
+    this.bannerSmall = el('div', 'hud-banner-small', this.root);
+    this.cross = el('div', 'hud-cross', this.root);
+    el('span', 'hud-dot', this.cross);
+    this.marker = el('div', 'hud-marker', this.root);
+    const bl = el('div', 'hud-health', this.root);
+    this.health = el('div', 'hud-health-value', bl);
+    const bar = el('div', 'hud-health-bar', bl);
+    this.healthBar = el('div', 'hud-health-fill', bar);
+    const br = el('div', 'hud-ammo', this.root);
+    this.ammo = el('div', 'hud-pips', br);
+    for (let i = 0; i < RIFLE.magazine; i++) this.pips.push(el('span', 'hud-pip', this.ammo));
+    this.ammoState = el('div', 'hud-ammo-state', br);
+    this.status = el('div', 'hud-status', this.root);
+    this.status.setAttribute('role', 'status');
+    this.damage = el('div', 'hud-damage', this.root);
+    this.replay = el('div', 'hud-replay', this.root);
+    this.replay.textContent = 'Replay';
+  }
+
+  setStatus(text: string) {
+    this.status.textContent = text;
+    this.status.hidden = !text;
+  }
+
+  hitMarker(head: boolean) {
+    this.marker.classList.toggle('head', head);
+    this.markerT = head ? 0.5 : 0.3;
+  }
+
+  hurt() {
+    this.damageT = 0.6;
+  }
+
+  update(dt: number, s: {
+    names: [string, string]; me: number; round: RoundView | null; hp: number; ammo: number; reloadLeft: number;
+    boltLeft: number; zoom: number; spreadPx: number; alive: boolean; replay: boolean; banner: string; small: string;
+  }) {
+    const r = s.round;
+    this.root.hidden = !r || r.phase === 'setup';
+    if (!r) return;
+    // Your name on the left.
+    const other = 1 - s.me;
+    this.nameA.textContent = s.names[s.me];
+    this.nameB.textContent = s.names[other];
+    this.score.textContent = `${r.score[s.me]} – ${r.score[other]}`;
+    const t = Math.max(0, Math.ceil(r.left));
+    const clock = r.phase === 'live' ? ` · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}` : '';
+    this.sub.textContent = `Round ${r.number} · First to ${r.target}${clock}`;
+    this.health.textContent = String(Math.max(0, s.hp));
+    this.healthBar.style.width = `${Math.max(0, s.hp)}%`;
+    this.healthBar.classList.toggle('low', s.hp <= 50);
+    this.pips.forEach((p, i) => p.classList.toggle('spent', i >= s.ammo));
+    this.ammoState.textContent = s.reloadLeft > 0 ? 'Reloading' : s.boltLeft > 0 ? 'Bolt' : s.ammo === 0 ? 'Empty' : '';
+    this.cross.hidden = s.zoom > 0 || !s.alive || s.replay;
+    const size = Math.max(6, Math.min(160, s.spreadPx * 2));
+    this.cross.style.width = this.cross.style.height = `${size}px`;
+    this.banner.textContent = s.banner;
+    this.banner.hidden = !s.banner;
+    this.bannerSmall.textContent = s.small;
+    this.bannerSmall.hidden = !s.small;
+    this.replay.hidden = !s.replay;
+    this.markerT = Math.max(0, this.markerT - dt);
+    this.marker.style.opacity = String(Math.min(1, this.markerT * 5));
+    this.damageT = Math.max(0, this.damageT - dt);
+    this.damage.style.opacity = String(this.damageT);
+  }
+}

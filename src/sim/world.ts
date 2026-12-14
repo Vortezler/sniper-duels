@@ -294,7 +294,10 @@ export class Sim {
     p.hp = 0;
     p.zoom = 0;
     this.physics.enable(p.body, false);
-    this.deaths.push({ victim, by, cause, path: path.slice() });
+    // Keep the replay path small enough for one packet: at most 80 points, ends included.
+    const step = Math.max(1, Math.ceil(path.length / 80));
+    const trimmed = path.filter((_, k) => k % step === 0 || k === path.length - 1);
+    this.deaths.push({ victim, by, cause, path: trimmed });
   }
 
   /** Deaths on the same tick cancel out: the round is replayed. */
