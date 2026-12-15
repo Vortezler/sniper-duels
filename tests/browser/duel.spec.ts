@@ -186,3 +186,29 @@ test('a rifle skin chosen on the setup screen is kept and shown to other players
   expect(await guest.evaluate(() => (window as unknown as { __sniper: { prefs: { skin: string } } }).__sniper.prefs.skin)).toBe('neon');
   await context.close();
 });
+
+test('each player keeps their own scope, and the host\'s weather reaches the guest', async ({ browser }) => {
+  const context = await browser.newContext();
+  const room = 'room=' + Math.random().toString(36).slice(2, 10);
+  const host = await context.newPage();
+  const guest = await context.newPage();
+  await open(host, `host=1&name=Ana&${room}`);
+  await open(guest, `name=Bo&${room}`);
+  await expect(guest.getByText(/Waiting for Ana/)).toBeVisible({ timeout: 15000 });
+  await guest.locator('.setup').getByText('Thermal 4×').click();
+  await host.locator('.setup').getByText('Prism 3×').click();
+  await start(host, /Test Range/, '3');
+  await live(guest);
+  type G = { scopes: number[]; weather: { events: { kind: string; strength: number }[]; wind: { x: number; z: number } }; debugWeather(k: string): boolean };
+  const scopes = (page: Page) => page.evaluate(() => (window as unknown as { __sniper: G }).__sniper.scopes);
+  // Prism is scope 4, Thermal 5.
+  await expect.poll(() => scopes(host), { timeout: 8000 }).toEqual([4, 5]);
+  await expect.poll(() => scopes(guest), { timeout: 8000 }).toEqual([4, 5]);
+  await host.evaluate(() => (window as unknown as { __sniper: G }).__sniper.debugWeather('blizzard'));
+  await expect.poll(() => guest.evaluate(() => {
+    const w = (window as unknown as { __sniper: G }).__sniper.weather;
+    return w.events.some(e => e.kind === 'blizzard' && e.strength > 0.5) && Math.hypot(w.wind.x, w.wind.z) > 1;
+  }), { timeout: 15000 }).toBe(true);
+  await expect(guest.getByText('Blizzard', { exact: true })).toBeVisible();
+  await context.close();
+});

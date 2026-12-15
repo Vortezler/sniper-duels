@@ -2,6 +2,7 @@
 // other side is validated before use, and anything malformed is dropped whole.
 import { NET, PLAYER, RIFLE } from '../shared/constants';
 import type { Command, FireRequest, GameEvent, MapChoice, MapId, Phase, PlayerView, RoundView, Vec3 } from '../shared/types';
+import { WEATHER_KINDS, type WeatherView } from '../shared/weather';
 
 const PHASES: Phase[] = ['setup', 'countdown', 'live', 'result', 'finished'];
 const MAPS: MapId[] = ['skyscrapers', 'jungle', 'desert', 'harbour', 'canyon', 'temple', 'railyard', 'range'];
@@ -29,6 +30,8 @@ export interface CommandPacket {
   hold: number;
   /** The guest's rifle skin (index into SKINS). */
   skin?: number;
+  /** The guest's scope (index into SCOPES). */
+  scope?: number;
 }
 
 export function encodeCommands(p: CommandPacket) {
@@ -37,7 +40,7 @@ export function encodeCommands(p: CommandPacket) {
     c: p.cmds.map(c => [c.seq, r3(c.moveX), r3(c.moveZ), r5(c.yaw), r5(c.pitch),
       (c.jump ? 1 : 0) | (c.crouch ? 2 : 0) | (c.reload ? 4 : 0) | (c.slide ? 8 : 0), c.zoom]),
     f: p.fires.map(f => [f.id, r5(f.yaw), r5(f.pitch), f.seq]),
-    a: p.ack, e: Math.round(p.echo), h: Math.round(p.hold), ...(p.skin ? { s: p.skin } : {}),
+    a: p.ack, e: Math.round(p.echo), h: Math.round(p.hold), ...(p.skin ? { s: p.skin } : {}), ...(p.scope ? { sc: p.scope } : {}),
   };
 }
 
@@ -57,7 +60,7 @@ export function decodeCommands(v: unknown): CommandPacket | null {
       || !int(f[3], 0, 2 ** 31)) return null;
     fires.push({ id: f[0], yaw: f[1] % (2 * Math.PI), pitch: f[2], seq: f[3] });
   }
-  return { t: 'cmd', cmds, fires, ack: v.a, echo: v.e, hold: v.h, skin: int(v.s, 0, 63) ? v.s : 0 };
+  return { t: 'cmd', cmds, fires, ack: v.a, echo: v.e, hold: v.h, skin: int(v.s, 0, 63) ? v.s : 0, scope: int(v.sc, 0, 63) ? v.sc : 0 };
 }
 
 // ------------------------------------------------------------------ host → guest
@@ -78,6 +81,9 @@ export interface Snapshot {
   names: string[];
   /** Per slot: rifle skin (index into SKINS). */
   skins?: number[];
+  /** Per slot: scope (index into SCOPES). */
+  scopes?: number[];
+  weather?: WeatherView;
   round: RoundView;
   players: PlayerView[] | null;
   events: GameEvent[];
@@ -87,7 +93,8 @@ export function encodeSnapshot(s: Snapshot) {
   const r = s.round;
   return {
     t: 'snap', m: s.matchId, sd: s.seed, k: s.tick, ky: s.keys, a: s.acks, ht: Math.round(s.hostTime),
-    n: s.names, ...(s.skins ? { sk: s.skins } : {}),
+    n: s.names, ...(s.skins ? { sk: s.skins } : {}), ...(s.scopes ? { sc: s.scopes } : {}),
+    ...(s.weather ? { w: encodeWeather(s.weather) } : {}),
     r: [r.phase, r.number, r3(r.left), r.map, r.score, r.target, r.choice, r.winner, r.result, r.limit],
     p: s.players?.map(p => [r3(p.x), r3(p.y), r3(p.z), r3(p.vx), r3(p.vy), r3(p.vz), r3(p.yaw), r3(p.pitch),
       (p.crouch ? 1 : 0) | (p.ground ? 2 : 0) | (p.alive ? 4 : 0), p.zoom, p.hp, p.ammo, r3(p.reloadLeft),
@@ -101,6 +108,21 @@ export function encodeSnapshot(s: Snapshot) {
       }
     }),
   };
+}
+
+/** Weather as [windX, windZ, kind, strength, kind, strength, …]. */
+function encodeWeather(w: WeatherView) {
+  return [r3(w.wind.x), r3(w.wind.z), ...w.events.flatMap(e => [WEATHER_KINDS.indexOf(e.kind), r3(e.strength)])];
+}
+
+export function decodeWeather(v: unknown): WeatherView | undefined {
+  if (!Array.isArray(v) || v.length < 2 || v.length > 2 + 2 * 8 || v.length % 2 || !num(v[0], 100) || !num(v[1], 100)) return undefined;
+  const events: WeatherView['events'] = [];
+  for (let i = 2; i < v.length; i += 2) {
+    if (!int(v[i], 0, WEATHER_KINDS.length - 1) || !num(v[i + 1], 1) || v[i + 1] < 0) return undefined;
+    events.push({ kind: WEATHER_KINDS[v[i]], strength: v[i + 1] });
+  }
+  return { wind: { x: v[0], z: v[1] }, events };
 }
 
 const name = (v: unknown) => (typeof v === 'string' ? v.slice(0, 24) : 'Player');
@@ -172,6 +194,8 @@ export function decodeSnapshot(v: unknown): Snapshot | null {
     t: 'snap', matchId: v.m, seed: v.sd, tick: v.k, keys: v.ky as string[], acks: v.a as [number, number][], hostTime: v.ht,
     names: v.n.map(name),
     skins: Array.isArray(v.sk) && v.sk.length === v.n.length && v.sk.every((k: unknown) => int(k, 0, 63)) ? v.sk as number[] : undefined,
+    scopes: Array.isArray(v.sc) && v.sc.length === v.n.length && v.sc.every((k: unknown) => int(k, 0, 63)) ? v.sc as number[] : undefined,
+    weather: decodeWeather(v.w),
     round: { phase: r[0], number: r[1], left: r[2], map: r[3], score: r[4] as number[], target: r[5],
       choice: r[6], winner: r[7], result: String(r[8]).slice(0, 120), limit: r[9] },
     players, events,

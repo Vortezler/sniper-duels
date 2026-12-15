@@ -8,6 +8,8 @@ import { PhysicsWorld, type Body } from './physics';
 import { aimDir, hitboxes, scale, segmentHit, spreadAim, spreadFor, stepBullet, type Pose } from './ballistics';
 import { advance, applyHit, moveSpeed, newMatch, recordDeaths, recordDraw, velocity, type MatchState, type Transition } from './rules';
 import { pickSpawns } from './spawns';
+import { WeatherSim } from './weather';
+import { windPush, type WeatherView } from '../shared/weather';
 
 export interface SimPlayer extends PlayerView {
   body: Body;
@@ -130,6 +132,9 @@ export class Sim {
   slack: number[];
   /** Slots that sit out from the next round on (left the match, or not connected yet). */
   absent = new Set<number>();
+  /** Each player's scope (index into SCOPES), set by the host session; bots read it for glint. */
+  scopes: number[];
+  weather: WeatherSim;
   onEvent?: (e: GameEvent) => void;
 
   constructor(opts: SimOptions) {
@@ -138,7 +143,9 @@ export class Sim {
     this.matchId = Math.floor(Math.random() * 2 ** 31);
     this.rewind = opts.names.map(() => 0);
     this.slack = opts.names.map((_, i) => (i === 0 ? 0 : NET.timingSlack));
+    this.scopes = opts.names.map(() => 0);
     this.match = newMatch(opts.settings, opts.names.length);
+    this.weather = this.newWeather();
     opts.absent?.forEach(i => this.absent.add(i));
     this.load(this.match.map);
     this.spawn();
@@ -146,6 +153,16 @@ export class Sim {
 
   get time() {
     return this.tick * DT;
+  }
+
+  private newWeather() {
+    const s = this.match.settings;
+    return new WeatherSim({ enabled: !!s.weather, overlap: !!s.overlap });
+  }
+
+  /** The weather everyone sees now. */
+  get weatherView(): WeatherView {
+    return this.weather.view;
   }
 
   private load(id: MapId) {
@@ -164,6 +181,7 @@ export class Sim {
   /** Puts every present player at a fresh random spawn with full health and ammo. */
   private spawn() {
     this.bullets = [];
+    this.weather.reset(this.seed, this.match.round, this.map.id);
     this.history = this.players.map(() => []);
     this.match.present = this.players.map((_, i) => !this.absent.has(i));
     const playing = this.players.filter((_, i) => this.match.present[i]);
@@ -188,6 +206,7 @@ export class Sim {
     this.match = newMatch(settings, this.names.length);
     this.matchId = Math.floor(Math.random() * 2 ** 31);
     this.seed = Math.floor(Math.random() * 2 ** 31);
+    this.weather = this.newWeather();
     this.load(this.match.map);
     for (const p of this.players) p.lastShot = 0;
     this.spawn();
@@ -230,8 +249,8 @@ export class Sim {
       const c = cmds[i];
       if (!p.alive || !c) continue;
       if (c.reload) this.reload(p);
-      // Scope: honoured only with the bolt closed and no reload under way.
-      const busy = this.time < p.boltUntil - 1e-9 || this.time < p.reloadUntil - 1e-9;
+      // Scope: stays up while the bolt is worked (the view kicks and shakes); a reload drops it.
+      const busy = this.time < p.reloadUntil - 1e-9;
       p.zoom = busy || m.phase === 'finished' ? 0 : Math.max(0, Math.min(2, Math.round(c.zoom) || 0));
       movePlayer(this.physics, p, c, canMove);
       if (c.fire) this.fire(i, c.fire);
@@ -245,6 +264,7 @@ export class Sim {
       p.reloadLeft = Math.max(0, p.reloadUntil - this.time);
       p.boltLeft = Math.max(0, p.boltUntil - this.time);
     }
+    if (m.phase === 'live') this.weather.step();
     this.record();
     this.stepBullets();
     if (m.phase === 'live') {
@@ -301,7 +321,6 @@ export class Sim {
     p.ammo -= 1;
     p.boltUntil = this.time + RIFLE.boltCycle;
     const cone = spreadFor(p.zoom, Math.hypot(p.vx, p.vz), p.ground);
-    p.zoom = 0;
     const aim = spreadAim(req.yaw, req.pitch, cone, this.seed, i, req.id);
     const origin = eyeOf(p);
     const vel = scale(aimDir(aim.yaw, aim.pitch), RIFLE.muzzleVelocity);
@@ -319,8 +338,9 @@ export class Sim {
   private stepBullets() {
     const keep: Bullet[] = [];
     const live = this.match.phase === 'live';
+    const push = windPush(this.weather.view);
     for (const b of this.bullets) {
-      const next = stepBullet(b.pos, b.vel, DT);
+      const next = stepBullet(b.pos, b.vel, DT, RIFLE.gravity, push);
       const wall = this.physics.segment(b.pos, next.pos);
       // The first player the segment meets (nearest along it), if any.
       let hit: NonNullable<ReturnType<typeof segmentHit>> | null = null, target = -1;

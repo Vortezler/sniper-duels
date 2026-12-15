@@ -26,6 +26,9 @@ import { ScopeOverlay } from './ui/scope';
 import { SetupPanel } from './ui/setup';
 import { ResultsPanel } from './ui/results';
 import { loadPrefs, PausePanel, type Prefs, savePrefs } from './ui/settings';
+import { glintFactor, scopeAt, scopeIndex, scopeLevels, scopeZoom, SCOPES, type ScopeDef } from './shared/scopes';
+import { calmWeather, windPush, WEATHER_KINDS, type WeatherKind, type WeatherView } from './shared/weather';
+import { WeatherFX } from './render/weather';
 
 const r5 = (n: number) => Math.round(n * 100000) / 100000;
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -47,6 +50,8 @@ interface GuestState {
   lastPacket: number;
   /** Rifle skin the guest last told us. */
   skin: number;
+  /** And their scope. */
+  scope: number;
 }
 
 export interface GameOptions {
@@ -73,6 +78,10 @@ export class Game {
   private models: PlayerModel[] = [];
   private view: ViewModel | null = null;
   private glint: Glint;
+  private weatherFX: WeatherFX;
+  /** Materials for the thermal scope: the world cool and grey, people white-hot. */
+  private coolMat = new THREE.MeshLambertMaterial({ color: 0x6e6e6e, emissive: 0x2a2a2a });
+  private hotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
   private effects: Effects;
   private audio = new Audio();
   private input: Input;
@@ -97,6 +106,12 @@ export class Game {
   private names: string[];
   /** Per slot: rifle skin (index into SKINS). */
   private skins: number[] = [];
+  /** Per slot: scope (index into SCOPES). */
+  private scopes: number[] = [];
+  /** The weather now (the host's simulation, or the last snapshot). */
+  private weather: WeatherView = calmWeather();
+  /** When my last shot went off (performance.now ms), for the recoil and bolt shake. */
+  private shotAt = -1e9;
   private round: RoundView | null = null;
   private replay: Replay | null = null;
   private lastPhase = '';
@@ -172,12 +187,16 @@ export class Game {
     this.scene.add(this.camera);
 
     this.glint = new Glint(this.scene);
+    (this.glint.sprite.material as THREE.Material).allowOverride = false;
+    this.weatherFX = new WeatherFX(this.scene);
+    this.weatherFX.onLightning = delay => this.audio.thunder(delay);
     this.effects = new Effects(this.scene, (a, b) => this.worldPhysics()?.segment(a, b) ?? null);
     this.input = new Input(this.renderer.domElement);
     this.hud = new Hud(this.root);
     this.scope = new ScopeOverlay(this.root);
-    this.setup = new SetupPanel(this.root, this.host, this.names[0] ?? 'the host', this.dev, !!this.transport.offline, this.prefs.skin);
+    this.setup = new SetupPanel(this.root, this.host, this.names[0] ?? 'the host', this.dev, !!this.transport.offline, this.prefs.skin, this.prefs.scope);
     this.setup.skins.onPick = id => this.pickSkin(id);
+    this.setup.scopes.onPick = id => this.pickScope(id);
     this.setup.setPlayers(this.names);
     this.setup.onStart = settings => this.startMatch(settings);
     this.results = new ResultsPanel(this.root, this.host, this.transport.exitUrl, this.transport.exitLabel);
@@ -189,9 +208,10 @@ export class Game {
     this.pause.onResume = () => this.capture();
     this.pause.onLeave = () => this.leave();
     this.pause.onChange = p => {
-      const skinChanged = p.skin !== this.prefs.skin;
+      const skinChanged = p.skin !== this.prefs.skin, scopeChanged = p.scope !== this.prefs.scope;
       this.prefs = p;
       if (skinChanged) { this.setup.skins.set(p.skin); this.applyOwnSkin(); }
+      if (scopeChanged) { this.setup.scopes.set(p.scope); this.applyOwnScope(); }
       this.audio.setVolume(p.volume);
       if (!p.fullscreen) this.input.exitFullscreen();
     };
@@ -235,6 +255,7 @@ export class Game {
         const hooks: Record<string, (...a: never[]) => unknown> = {
           state: () => this.debugState(), shoot: (part: 'head' | 'body', who: number) => this.debugShootAt(part, who),
           teleport: (i: number, x: number, y: number, z: number) => this.debugTeleport(i, x, y, z),
+          weather: (kind: WeatherKind) => this.debugWeather(kind),
           start: (settings: Settings) => this.startMatch(settings), leave: () => this.leave(),
         };
         let result: unknown;
@@ -322,11 +343,15 @@ export class Game {
     this.keys.forEach((key, slot) => {
       if (!key) return;
       this.guests.set(key, { key, slot, queue: [], last: null, seq: -1, fires: [], fireSeen: 0, ack: 0,
-        rtt: old.get(key)?.rtt ?? 0.1, lastPacket: 0, skin: old.get(key)?.skin ?? 0 });
+        rtt: old.get(key)?.rtt ?? 0.1, lastPacket: 0, skin: old.get(key)?.skin ?? 0, scope: old.get(key)?.scope ?? 0 });
     });
     // Skins: mine, each guest's, and a spread of skins for the bots.
     this.skins = this.names.map((_, slot) => slot === 0 ? skinIndex(this.prefs.skin)
       : this.keys[slot] ? this.guests.get(this.keys[slot])?.skin ?? 0 : 1 + ((slot * 5) % (SKINS.length - 1)));
+    // Scopes: mine and each guest's; bots use the standard one.
+    this.scopes = this.names.map((_, slot) => slot === 0 ? scopeIndex(this.prefs.scope)
+      : this.keys[slot] ? this.guests.get(this.keys[slot])?.scope ?? 0 : 0);
+    this.sim.scopes = this.scopes;
     this.models = [];
     this.rebuildModels();
     this.replay = null;
@@ -391,6 +416,9 @@ export class Game {
     this.audio.dispose();
     this.effects.dispose();
     this.glint.dispose();
+    this.weatherFX.dispose();
+    this.coolMat.dispose();
+    this.hotMat.dispose();
     this.mapScene?.dispose();
     this.sim?.free();
     this.physics?.free();
@@ -412,6 +440,7 @@ export class Game {
     this.map = getMap(id);
     this.mapScene?.dispose();
     this.mapScene = buildMapScene(this.map, this.scene);
+    this.weatherFX.setMap(this.mapScene, this.map.env);
     this.effects.clear();
     if (!this.host) {
       this.physics?.free();
@@ -430,6 +459,24 @@ export class Game {
     this.applyOwnSkin();
   }
 
+  /** My scope from the setup screen's picker. */
+  private pickScope(id: string) {
+    this.prefs = { ...this.prefs, scope: id };
+    savePrefs(this.prefs);
+    this.pause.prefs = this.prefs;
+    this.pause.scopes.set(id);
+    this.applyOwnScope();
+  }
+
+  private myScope(): ScopeDef {
+    return scopeAt(scopeIndex(this.prefs.scope));
+  }
+
+  private applyOwnScope() {
+    this.wantZoom = Math.min(this.wantZoom, scopeLevels(this.myScope()));
+    if (this.host && this.scopes.length) this.scopes[0] = scopeIndex(this.prefs.scope);
+  }
+
   private applyOwnSkin() {
     const k = skinIndex(this.prefs.skin);
     this.view?.replaceModel(k);
@@ -442,6 +489,12 @@ export class Game {
   /** Puts each player's chosen skin on their model's rifle. */
   private applySkins() {
     this.models.forEach((m, i) => m.setSkin(this.skins[i] ?? 0));
+    this.markHot();
+  }
+
+  /** Players are also on layer 1: the thermal scope draws that layer white-hot. */
+  private markHot() {
+    for (const m of this.models) m.root.traverse(o => o.layers.enable(1));
   }
 
   private rebuildModels() {
@@ -450,6 +503,7 @@ export class Game {
     const colors = this.map.ghillie ? this.map.ghillieColors ?? [0x3f5f2a, 0x55703a, 0x2f4421] : null;
     this.models = this.names.map((_, i) => new PlayerModel(colors, this.skins[i] ?? 0));
     for (const m of this.models) this.scene.add(m.root);
+    this.markHot();
     this.stepDist = this.names.map(() => 0);
     this.lastPos = this.names.map(() => ({ x: 0, y: 0, z: 0 }));
   }
@@ -592,7 +646,7 @@ export class Game {
     });
     const snap: Snapshot = {
       t: 'snap', matchId: sim.matchId, seed: sim.seed, tick: sim.tick, keys: this.keys, acks,
-      hostTime: performance.now(), names: this.names, skins: this.skins, round: this.round!, players: sim.players.map(view), events,
+      hostTime: performance.now(), names: this.names, skins: this.skins, scopes: this.scopes, weather: sim.weatherView, round: this.round!, players: sim.players.map(view), events,
     };
     const packet = encodeSnapshot(snap);
     if (packetFits(packet)) this.transport.send(packet);
@@ -619,6 +673,10 @@ export class Game {
     g.fires.sort((a, b) => a.id - b.id);
     g.fires = g.fires.slice(0, 5);
     g.ack = p.ack;
+    if (p.scope !== undefined && p.scope !== g.scope && p.scope < SCOPES.length) {
+      g.scope = p.scope;
+      this.scopes[g.slot] = p.scope;
+    }
     if (p.skin !== undefined && p.skin !== g.skin && p.skin < SKINS.length) {
       g.skin = p.skin;
       this.skins[g.slot] = p.skin;
@@ -644,7 +702,8 @@ export class Game {
       this.reloadUntil = Math.max(now, this.boltUntil) + RIFLE.reload;
     }
     const busy = now < this.boltUntil || this.reloadUntil > 0;
-    me.zoom = busy || !me.alive ? 0 : cmd.zoom;
+    // The scope stays up while the bolt is worked; a reload drops it.
+    me.zoom = this.reloadUntil > 0 || !me.alive ? 0 : cmd.zoom;
     if (me.alive) movePlayer(physics, me, cmd, live);
     // Predicted fire: trail and sound at once; the host decides the hit.
     if (this.input.firePressed) {
@@ -657,7 +716,6 @@ export class Game {
         const fire = { id, yaw: cmd.yaw, pitch: cmd.pitch, seq: cmd.seq };
         this.fires.push(fire);
         const cone = spreadFor(me.zoom, Math.hypot(me.vx, me.vz), me.ground);
-        me.zoom = 0;
         const aim = spreadAim(fire.yaw, fire.pitch, cone, this.seed, this.me, id);
         this.ownShot(eyeOf(me), scale(aimDir(aim.yaw, aim.pitch), RIFLE.muzzleVelocity), id);
       }
@@ -675,6 +733,7 @@ export class Game {
       this.transport.send(encodeCommands({
         t: 'cmd', cmds: this.sentCommands, fires: this.fires.slice(0, 5), ack: this.lastEvent,
         echo: this.hostTime, hold: this.hostTime ? performance.now() - this.hostTimeAt : 0, skin: skinIndex(this.prefs.skin),
+        scope: scopeIndex(this.prefs.scope),
       }));
     }
   }
@@ -685,6 +744,8 @@ export class Game {
     const now = performance.now();
     this.names = s.names;
     if (s.skins) this.skins = s.skins.map(k => (k < SKINS.length ? k : 0));
+    if (s.scopes) this.scopes = s.scopes.map(k => (k < SCOPES.length ? k : 0));
+    this.weather = s.weather ?? calmWeather();
     this.setup.setHostName(this.names[0]);
     if (s.round.phase === 'setup') this.setup.setPlayers(s.names);
     this.hostTime = s.hostTime;
@@ -823,7 +884,9 @@ export class Game {
     this.effects.tracer(this.me, shot, origin, vel, start);
     this.audio.shot(origin, null);
     this.view?.fire();
+    this.shotAt = performance.now();
     window.setTimeout(() => this.audio.bolt(), 150);
+    this.audio.shell(null, 0.5);
   }
 
   private handleEvent(e: GameEvent) {
@@ -840,6 +903,8 @@ export class Game {
         this.effects.muzzle(muzzle, 0.6);
         this.effects.tracer(e.by, e.shot, e.o, e.v, muzzle);
         this.audio.shot(e.o, myEye);
+        // Close enough to hear them work the bolt and the case land.
+        if (dist(e.o, myEye) < FOOTSTEP_RANGE) this.audio.shell(e.o, 0.5, true);
         return;
       }
       case 'hit': {
@@ -848,7 +913,13 @@ export class Game {
         const l = Math.hypot(v.x, v.z) || 1;
         this.effects.bleed(e.pos, { x: v.x / l, y: 0, z: v.z / l });
         if (e.by === this.me) { this.hud.hitMarker(e.head); this.audio.hit(e.head); }
-        if (e.victim === this.me) { this.hud.hurt(); this.audio.hurt(); }
+        if (e.victim === this.me) {
+          this.hud.hurt();
+          this.audio.hurt();
+          // Point at the shooter: where they are now, or where the shot came from.
+          const from = this.player(e.by) ?? this.effects.tracers.find(t => t.owner === e.by)?.start;
+          if (from) this.hud.hurtFrom(from.x, from.z);
+        }
         return;
       }
       case 'death': {
@@ -932,7 +1003,8 @@ export class Game {
 
     // Mouse look, scaled down while scoped.
     const mouse = this.input.takeMouse();
-    const zoomFactor = RIFLE.zooms[zoom];
+    const scope = this.myScope();
+    const zoomFactor = scopeZoom(scope, zoom);
     const scopedScale = zoom > 0 ? this.prefs.scopedSensitivity / zoomFactor : 1;
     const k = 0.0022 * this.prefs.sensitivity * scopedScale;
     if (me?.alive && !this.showingReplay()) {
@@ -941,7 +1013,7 @@ export class Game {
     }
     while (this.input.zoomPresses > 0) {
       this.input.zoomPresses--;
-      if (me?.alive) this.wantZoom = (this.wantZoom + 1) % 3;
+      if (me?.alive) this.wantZoom = (this.wantZoom + 1) % (scopeLevels(scope) + 1);
     }
 
     // Camera.
@@ -955,6 +1027,7 @@ export class Game {
     }
     const eye = this.eye();
     const watch = this.spectateTarget();
+    const shake = this.shake((now - this.shotAt) / 1000);
     if (!this.updateReplay(round)) {
       const target = watch >= 0 ? this.player(watch) : null;
       const at = watch >= 0 ? this.renderPos(watch, this.acc / DT) : null;
@@ -966,10 +1039,21 @@ export class Game {
         this.camera.lookAt(at.x + f.x * 20, head + Math.sin(target.pitch) * 20, at.z + f.z * 20);
       } else {
         this.camera.position.set(eye.x, eye.y, eye.z);
-        this.camera.rotation.set(this.pitch, -this.yaw, 0);
+        // Recoil and the bolt being worked: the view kicks and shakes a little (aim is unchanged).
+        const k = zoom > 0 ? 1 : 0.5;
+        this.camera.rotation.set(this.pitch + shake.pitch * k, -this.yaw - shake.yaw * k, shake.roll * k);
       }
     }
     if (this.mapScene) followSun(this.mapScene, this.camera.position);
+
+    // Weather: fog, light, particles, sound, and the wind on visible bullets.
+    if (this.host) this.weather = this.sim?.weatherView ?? calmWeather();
+    const pxScale = this.root.clientHeight / (2 * Math.tan((this.camera.fov * DEG) / 2));
+    const seeTo = this.weatherFX.update(dt, this.weather, this.scene, this.camera.position, pxScale, now / 1000);
+    this.effects.wind = windPush(this.weather);
+    const level = (k: WeatherKind) => this.weather.events.find(e => e.kind === k)?.strength ?? 0;
+    this.audio.ambience(Math.min(1, Math.hypot(this.weather.wind.x, this.weather.wind.z) / 14), level('rain'),
+      Math.max(level('blizzard'), level('sandstorm')), now / 1000);
 
     // Players.
     const alpha = this.acc / DT;
@@ -997,9 +1081,12 @@ export class Game {
         }
       }
       // Scope glint: the brightest one pointed at us.
-      if (i !== this.me && state.alive && state.zoom > 0 && !replaying) {
+      const shine = glintFactor(scopeAt(this.scopes[i] ?? 0), state.zoom);
+      if (i !== this.me && state.alive && shine > 0 && !replaying) {
         const lens = model.lensWorld();
-        const g = glintStrength(lens, aimDir(state.yaw, state.pitch), eye, true);
+        // Low-power scopes never glint; fog, rain and snow dim it with distance.
+        const haze = Number.isFinite(seeTo) ? Math.max(0, 1 - dist(lens, eye) / seeTo) : 1;
+        const g = glintStrength(lens, aimDir(state.yaw, state.pitch), eye, true) * shine * haze;
         if (g > 0 && (!glint || g > glint.s)) glint = { lens, s: g };
       }
     }
@@ -1039,8 +1126,10 @@ export class Game {
       zoom, spreadPx, alive: !!me?.alive, replay: replaying, banner, small,
       left: states.filter(p => p?.alive).length, playing: presentCount,
       feed: this.feed.map(f => f.text), spectating: watch >= 0 && !replaying ? this.names[watch] : '',
+      view: { x: eye.x, z: eye.z, yaw: this.yaw }, weather: this.weather,
     });
-    this.scope.update(replaying ? 0 : zoom, this.camera.fov * DEG, this.root.clientWidth, this.root.clientHeight);
+    const kick = zoom > 0 ? { x: shake.yaw / DEG * -30, y: shake.pitch / DEG * 22, roll: shake.roll * 0.5 } : undefined;
+    this.scope.update(scope, replaying ? 0 : zoom, this.camera.fov * DEG, this.root.clientWidth, this.root.clientHeight, kick);
     if (round?.phase === 'finished') {
       if (this.results.root.hidden) {
         this.input.unlock();
@@ -1064,8 +1153,70 @@ export class Game {
     }
     this.hudStatusIsInterrupt = !this.host && !!this.lastSnapAt && now - this.lastSnapAt > 3000;
 
-    this.renderer.render(this.scene, this.camera);
+    // Night vision brightens and greens the whole view; thermal redraws it in heat.
+    const through = zoom > 0 && !replaying && watch < 0 && !!me?.alive;
+    const filter = through && scope.night ? 'grayscale(1) brightness(2.6) contrast(1.25) sepia(1) hue-rotate(58deg) saturate(2.4)' : '';
+    if (filter !== this.filter) { this.filter = filter; this.renderer.domElement.style.filter = filter; }
+    if (through && scope.thermal) this.renderThermal();
+    else this.renderer.render(this.scene, this.camera);
   };
+
+  private filter = '';
+
+  /**
+   * Thermal view in two passes: the world in flat cool greys (its own short fog, so weather
+   * hardly hides anything), then only the players' layer, white-hot, against that depth.
+   */
+  private renderThermal() {
+    const s = this.scene, r = this.renderer, cam = this.camera;
+    const fog = s.fog as THREE.Fog | null;
+    const saved = { near: fog?.near ?? 0, far: fog?.far ?? 0, color: fog?.color.getHex() ?? 0, bg: s.background,
+      glint: this.glint.sprite.visible };
+    if (fog) { fog.color.set(0x3a3a3a); fog.near = 140; fog.far = 700; }
+    s.background = this.thermalBg;
+    this.weatherFX.group.visible = false;
+    this.glint.sprite.visible = false;
+    s.overrideMaterial = this.coolMat;
+    r.render(s, cam);
+    s.overrideMaterial = this.hotMat;
+    s.background = null;
+    cam.layers.set(1);
+    r.autoClear = false;
+    r.shadowMap.autoUpdate = false;
+    r.render(s, cam);
+    r.shadowMap.autoUpdate = true;
+    r.autoClear = true;
+    cam.layers.set(0);
+    s.overrideMaterial = null;
+    s.background = saved.bg;
+    if (fog) { fog.color.setHex(saved.color); fog.near = saved.near; fog.far = saved.far; }
+    this.weatherFX.group.visible = true;
+    this.glint.sprite.visible = saved.glint;
+  }
+
+  private thermalBg = new THREE.Color(0x3a3a3a);
+
+  /**
+   * View kick (radians) `e` seconds after my shot: a sharp climb that settles, then small
+   * jolts as the bolt is lifted, drawn back, pushed home and locked (the case flies out on the
+   * way back).
+   */
+  private shake(e: number) {
+    const out = { pitch: 0, yaw: 0, roll: 0 };
+    if (e < 0 || e > 1.6) return out;
+    const rise = Math.min(1, e / 0.035), fall = Math.exp(-Math.max(0, e - 0.035) / 0.13);
+    out.pitch += 0.55 * DEG * rise * fall;
+    out.yaw += 0.1 * DEG * Math.sin(e * 31) * fall;
+    for (const [t0, a] of [[0.15, 1], [0.35, 0.7], [0.75, 0.8], [0.95, 1]] as const) {
+      const d = e - t0;
+      if (d < 0) continue;
+      const env = Math.exp(-d / 0.07);
+      out.pitch += a * 0.07 * DEG * Math.sin(d * 90) * env;
+      out.yaw += a * 0.05 * DEG * Math.sin(d * 70 + 1) * env;
+      out.roll += a * 0.45 * DEG * Math.sin(d * 55) * env;
+    }
+    return out;
+  }
 
   private hudStatusIsInterrupt = false;
   private waitingGuest = false;
@@ -1178,6 +1329,13 @@ export class Game {
     this.pitch = Math.atan2(dy, flat) + 0.5 * Math.asin(Math.min(1, (RIFLE.gravity * flat) / RIFLE.muzzleVelocity ** 2));
     this.wantZoom = 1;
     window.setTimeout(() => { this.input.firePressed = true; }, 120);
+    return true;
+  }
+
+  /** Dev only: start a weather event now (host, live round). */
+  debugWeather(kind: WeatherKind) {
+    if (!this.dev || !this.sim || !WEATHER_KINDS.includes(kind)) return false;
+    this.sim.weather.start(kind, 600);
     return true;
   }
 

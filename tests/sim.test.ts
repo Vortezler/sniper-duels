@@ -132,7 +132,7 @@ describe('rifle timing', () => {
     const p = sim.players[0];
     shoot(sim, 0, 3); // over the head
     expect(p.ammo).toBe(2);
-    expect(p.zoom).toBe(0);
+    expect(p.zoom).toBe(2); // the scope stays up while the bolt is worked
     shoot(sim, 0, 3);
     expect(p.ammo).toBe(2); // rejected while cycling
     expect(p.lastShot).toBe(1);
@@ -144,7 +144,7 @@ describe('rifle timing', () => {
     expect(p.ammo).toBe(1);
   });
 
-  it('holds 3, reloads in 2.5 s and drops the scope while busy', () => {
+  it('holds 3, reloads in 2.5 s and drops the scope while reloading', () => {
     const sim = live();
     put(sim, 0, -50, 50);
     put(sim, 1, 50, 30);

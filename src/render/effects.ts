@@ -38,6 +38,7 @@ class Burst {
       vertexShader: 'attribute float alpha; varying float vA; uniform float size; void main(){ vA = alpha; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = size * 300.0 / -mv.z; gl_Position = projectionMatrix * mv; }',
       fragmentShader: 'uniform vec3 color; varying float vA; void main(){ vec2 d = gl_PointCoord - 0.5; float r = dot(d,d); if (r > 0.25) discard; gl_FragColor = vec4(color, vA * (1.0 - r * 4.0));\n#include <colorspace_fragment>\n}',
     });
+    mat.allowOverride = false;
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
     scene.add(this.points);
@@ -76,6 +77,8 @@ class Burst {
 
 export class Effects {
   tracers: Tracer[] = [];
+  /** Push on bullets from the wind (m/s²), kept current by the game so trails drift like bullets. */
+  wind: Vec3 = { x: 0, y: 0, z: 0 };
   private dust: Burst;
   private blood: Burst;
   private trailMat = new THREE.LineBasicMaterial({ color: 0xfff4d6, transparent: true, opacity: 0.45, depthWrite: false });
@@ -83,6 +86,7 @@ export class Effects {
   private flashTex: THREE.Texture;
 
   constructor(private scene: THREE.Scene, private raycast: (a: Vec3, b: Vec3) => { point: Vec3; normal: Vec3; mat: string } | null) {
+    this.trailMat.allowOverride = false;
     this.dust = new Burst(scene, 0xb9ab92, 0.09, 320, 3);
     this.blood = new Burst(scene, 0x8a1010, 0.07, 160, 6);
     const c = document.createElement('canvas');
@@ -115,7 +119,7 @@ export class Effects {
     while (left > 0 && !t.done) {
       const h = Math.min(left, 1 / 64);
       left -= h;
-      const next = stepBullet(t.pos, t.vel, h);
+      const next = stepBullet(t.pos, t.vel, h, RIFLE.gravity, this.wind);
       const hit = this.raycast(t.pos, next.pos);
       if (hit) {
         t.done = true;
@@ -150,6 +154,7 @@ export class Effects {
 
   muzzle(at: THREE.Vector3, size = 0.35) {
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    sprite.material.allowOverride = false;
     sprite.position.copy(at);
     sprite.scale.setScalar(size);
     this.scene.add(sprite);

@@ -97,7 +97,9 @@ legend { font-weight: 600; margin-bottom: 8px; color: var(--dim); text-transform
 .results-table li { display: flex; justify-content: space-between; gap: 24px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .results-table li.me { color: var(--accent); }
 .hud-replay { position: absolute; top: 18%; left: 50%; transform: translateX(-50%); font-size: 14px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--accent); }
-.scope { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+.scope { position: absolute; inset: -40px; pointer-events: none; z-index: 5; }
+.scope canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.scope-grain { position: absolute; inset: 0; mix-blend-mode: screen; opacity: 0.9; }
 
 /* Map list in two columns when there is room. */
 .setup fieldset:has(.choice) { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
@@ -117,3 +119,34 @@ legend { font-weight: 600; margin-bottom: 8px; color: var(--dim); text-transform
 .pause .skins legend { margin-bottom: 6px; }
 .pause label.skin-choice { display: flex; grid-template-columns: none; }
 .panel.setup { width: min(640px, calc(100% - 32px)); }
+
+/* Scopes. */
+.scope-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 6px; }
+.scope-choice { position: relative; display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 5px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.scope-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.scope-choice:has(input:checked) { border-color: var(--accent); background: rgba(227, 179, 90, 0.1); }
+.scope-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.scope-thumb { width: 72px; height: 54px; flex: none; border-radius: 4px; }
+.scope-choice span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.scope-choice strong { font-size: 13px; }
+.scope-choice small { font-size: 11px; color: var(--dim); line-height: 1.25; }
+.pause fieldset.scopes { margin: 4px 0 0; }
+.pause .scopes legend { margin-bottom: 6px; }
+.pause label.scope-choice { display: flex; grid-template-columns: none; }
+
+/* Weather options on the setup screen. */
+.weather-options { display: flex; flex-direction: column; gap: 6px; }
+.weather-options label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.weather-options small { color: var(--dim); }
+
+/* Where a hit came from: red arcs around the middle of the screen. */
+.hud-hits { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.hud-hit { position: absolute; left: -130px; top: -130px; width: 260px; height: 260px; border-radius: 50%;
+  border: 7px solid transparent; border-top-color: rgba(225, 38, 28, 0.95);
+  filter: drop-shadow(0 0 6px rgba(255, 40, 20, 0.7)); opacity: 0; }
+
+/* Weather: what is happening, and the wind relative to where you look. */
+.hud-weather { position: absolute; left: 24px; top: 16px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.hud-weather-line { display: flex; align-items: center; gap: 8px; background: rgba(0, 0, 0, 0.4); padding: 4px 9px; border-radius: 5px; }
+.hud-wind-arrow { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; }
+.hud-weather-news { position: absolute; top: 15%; width: 100%; text-align: center; font-size: 19px; font-weight: 600; opacity: 0; transition: opacity 0.4s; }

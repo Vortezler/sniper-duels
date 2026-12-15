@@ -12,6 +12,8 @@ import { plantSight, type FiringSpot } from '../maps/types';
 import { CROUCH_SCALE, holdAngle, raySphere } from './ballistics';
 import { NavGraph, type NavNode } from './nav';
 import { eyeOf, type Sim, type SimPlayer } from './world';
+import { glintFactor, scopeAt } from '../shared/scopes';
+import { visibility, windPush } from '../shared/weather';
 
 /** Skill settings. Medium: beatable with cover and movement, punishing if you stand in the open. */
 export const BOT = {
@@ -48,6 +50,8 @@ export const BOT = {
   trackLag: [0.035, 0.0016] as const,
   /** Extra aim error after each of its own shots. */
   kick: 1.1 * DEG,
+  /** How much of the wind's drift it allows for: a range, picked again for each fight. */
+  windRead: [0.55, 1.05] as const,
   /** Seconds spent at a firing spot before moving on. */
   hold: [6, 12] as const,
   /** Error (m) in where it thinks a heard shot came from. */
@@ -109,6 +113,8 @@ export class Bot {
   private sway = { yaw: 0, pitch: 0 };
   private head = false;
   private shotsThisFight = 0;
+  /** Share of the wind drift it aims off for in this fight. */
+  private windRead = 0.8;
 
   constructor(private sim: Sim, private readonly me = 1) {}
 
@@ -438,6 +444,8 @@ export class Bot {
     const dt = 2 * DT;
     const eye = eyeOf(p);
     const cone = p.zoom > 0 ? BOT.scopedFov : BOT.fov;
+    // Fog, rain, snow and dust: nothing past the visibility, and slower to notice near it.
+    const seeTo = Math.min(400, visibility(this.sim.weatherView));
     const fx = Math.sin(this.yaw) * Math.cos(this.pitch), fy = Math.sin(this.pitch), fz = -Math.cos(this.yaw) * Math.cos(this.pitch);
     let best = -1, bestScore = -Infinity;
     for (let i = 0; i < players.length; i++) {
@@ -449,7 +457,7 @@ export class Bot {
       const d = Math.hypot(tx, ty, tz);
       const angle = Math.acos(Math.max(-1, Math.min(1, (fx * tx + fy * ty + fz * tz) / d)));
       // Cheap tests first: in view (or right next to us), then a clear line.
-      const visible = (d < 4 || angle < cone) && d < 400 && (this.canSee(eye, chest) || this.canSee(eye, head));
+      const visible = (d < 4 || angle < cone) && d < seeTo && (this.canSee(eye, chest) || this.canSee(eye, head));
       let aw = this.awareness[i] ?? 0;
       if (visible) {
         let rate = BOT.spotRate / (1 + d / BOT.spotRange);
@@ -457,8 +465,8 @@ export class Bot {
         if (o.crouch) rate *= 0.6;
         if (this.sim.map.ghillie) rate *= 0.55;
         if (p.zoom > 0) rate *= 2.2;
-        if (o.zoom > 0) {
-          // Scope glint when they aim this way.
+        if (o.zoom > 0 && glintFactor(scopeAt(this.sim.scopes[i] ?? 0), o.zoom) > 0) {
+          // Scope glint when they aim this way (low-power scopes have none).
           const oe = eyeOf(o);
           const back = { x: eye.x - oe.x, y: eye.y - oe.y, z: eye.z - oe.z };
           const bl = Math.hypot(back.x, back.y, back.z);
@@ -466,6 +474,7 @@ export class Bot {
           if (fa > Math.cos(15 * DEG)) rate *= 2.5;
         }
         if (angle > cone * 0.6) rate *= 0.5;
+        if (seeTo < 400) rate *= Math.max(0.15, 1 - d / seeTo);
         aw = Math.min(1.5, aw + rate * dt);
         if (aw >= 1) {
           if (i === this.target) this.lastSeenAt = now;
@@ -537,6 +546,7 @@ export class Bot {
     const a = Math.random() * Math.PI * 2;
     this.error = { yaw: Math.cos(a) * BOT.aimError, pitch: Math.sin(a) * BOT.aimError, size: BOT.aimError };
     this.head = Math.random() < BOT.headChance;
+    this.windRead = rand(BOT.windRead[0], BOT.windRead[1]);
   }
 
   /** Turns the sights onto the player and decides when to fire. */
@@ -550,7 +560,9 @@ export class Bot {
     const d = Math.hypot(point.x - eye.x, point.y - eye.y, point.z - eye.z);
     const flight = d / RIFLE.muzzleVelocity;
     const ahead = flight * BOT.lead - (BOT.trackLag[0] + BOT.trackLag[1] * d);
-    point = { x: point.x + this.targetVel.x * ahead, y: point.y, z: point.z + this.targetVel.z * ahead };
+    // Aim off into the wind, by its own rough reading of it.
+    const push = windPush(this.sim.weatherView), drift = 0.5 * flight * flight * this.windRead;
+    point = { x: point.x + this.targetVel.x * ahead - push.x * drift, y: point.y, z: point.z + this.targetVel.z * ahead - push.z * drift };
     const dx = point.x - eye.x, dz = point.z - eye.z, dy = point.y - eye.y;
     const flat = Math.hypot(dx, dz);
     const idealYaw = Math.atan2(dx, -dz);

@@ -53,8 +53,6 @@ export const RIFLE = {
   boltCycle: 1.3,
   magazine: 3,
   reload: 2.5,
-  /** Zoom factors for scope levels 0 (off), 1 and 2. */
-  zooms: [1, 4, 8] as const,
   /** Cone half-angles. */
   hipSpread: 4 * DEG,
   moveSpread: 2.5 * DEG,

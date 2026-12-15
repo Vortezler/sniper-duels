@@ -1,6 +1,8 @@
 // Pause screen: click to play, settings saved in this browser, controls and leaving.
 import { SKINS } from '../render/skins';
 import { SkinPicker } from './skin-picker';
+import { ScopePicker } from './scope-picker';
+import { SCOPES } from '../shared/scopes';
 export interface Prefs {
   sensitivity: number;
   scopedSensitivity: number;
@@ -10,10 +12,12 @@ export interface Prefs {
   fullscreen: boolean;
   /** Rifle skin id (see SKINS). */
   skin: string;
+  /** Scope id (see SCOPES). */
+  scope: string;
 }
 
 const KEY = 'sniper-duels-settings';
-const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8, fullscreen: true, skin: 'factory' };
+const defaults: Prefs = { sensitivity: 1, scopedSensitivity: 1, fov: 75, volume: 0.8, fullscreen: true, skin: 'factory', scope: 'standard' };
 
 export function loadPrefs(): Prefs {
   try {
@@ -27,6 +31,7 @@ export function loadPrefs(): Prefs {
       volume: num(v.volume, 0, 1, defaults.volume),
       fullscreen: typeof v.fullscreen === 'boolean' ? v.fullscreen : defaults.fullscreen,
       skin: SKINS.some(s => s.id === v.skin) ? v.skin : defaults.skin,
+      scope: SCOPES.some(s => s.id === v.scope) ? v.scope : defaults.scope,
     };
   } catch {
     return { ...defaults };
@@ -41,6 +46,7 @@ export class PausePanel {
   readonly root = document.createElement('section');
   private resume = document.createElement('button');
   readonly skins: SkinPicker;
+  readonly scopes: ScopePicker;
   onResume?: () => void;
   onLeave?: () => void;
   onChange?: (p: Prefs) => void;
@@ -103,9 +109,16 @@ export class PausePanel {
       this.onChange?.(this.prefs);
     };
     form.append(this.skins.root);
+    this.scopes = new ScopePicker(this.prefs.scope);
+    this.scopes.onPick = id => {
+      this.prefs = { ...this.prefs, scope: id };
+      savePrefs(this.prefs);
+      this.onChange?.(this.prefs);
+    };
+    form.append(this.scopes.root);
     const controls = document.createElement('p');
     controls.className = 'controls';
-    controls.textContent = 'WASD move · Space jump · Shift crouch · C slide (while running) · Left click fire · Right click scope (off, 4×, 8×) · R reload · Esc pause.';
+    controls.textContent = 'WASD move · Space jump · Shift crouch · C slide (while running) · Left click fire · Right click scope (each power of your scope, then off) · R reload · Esc pause.';
     const leave = document.createElement('button');
     leave.type = 'button';
     leave.className = 'secondary';

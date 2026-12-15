@@ -129,6 +129,72 @@ export class Audio {
     }
   }
 
+  /**
+   * The spent case: a dry scrape as the bolt pulls it out, a flick as it leaves the rifle, then
+   * the brass pinging on the ground two or three times. `delay` in seconds from now.
+   */
+  shell(at: Vec3 | null, delay: number, soft = false) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const dest = at ? this.out(at, 3) : this.master;
+    const t0 = ctx.currentTime + delay;
+    const v = soft ? 0.45 : 1;
+    this.burst(dest, t0, 0.05, 0.22 * v, 'bandpass', 3400, 3, 0.002);
+    this.burst(dest, t0 + 0.03, 0.03, 0.16 * v, 'highpass', 5200, 1, 0.001);
+    // Brass on the ground: inharmonic pings, each bounce quicker and quieter.
+    const land = t0 + 0.32 + Math.random() * 0.06;
+    const bounces = [0, 0.13, 0.22, 0.27];
+    bounces.forEach((b, i) => {
+      const g = (0.16 - i * 0.035) * v;
+      const f = 3900 + Math.random() * 500;
+      this.tone(dest, land + b, 0.09 - i * 0.012, g, f, f * 0.995);
+      this.tone(dest, land + b, 0.06, g * 0.6, f * 1.73, f * 1.72);
+      this.burst(dest, land + b, 0.025, g * 0.7, 'bandpass', 6000, 2, 0.001);
+    });
+  }
+
+  private loops: { wind: GainNode; windFilter: BiquadFilterNode; rain: GainNode; hiss: GainNode } | null = null;
+
+  /** Weather beds: wind (gusting), rain and blowing snow or sand. Each level 0..1. */
+  ambience(wind: number, rain: number, hiss: number, time: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (!this.loops) {
+      const loop = (type: BiquadFilterType, freq: number, q: number) => {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noise;
+        src.loop = true;
+        const f = ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = freq;
+        f.Q.value = q;
+        const g = ctx.createGain();
+        g.gain.value = 0;
+        src.connect(f).connect(g).connect(this.master);
+        src.start(0, Math.random());
+        return { f, g };
+      };
+      const w = loop('bandpass', 380, 0.8), r = loop('highpass', 1400, 0.5), h = loop('bandpass', 2600, 0.6);
+      this.loops = { wind: w.g, windFilter: w.f, rain: r.g, hiss: h.g };
+    }
+    const now = ctx.currentTime, l = this.loops;
+    l.wind.gain.setTargetAtTime(wind * 0.32, now, 0.3);
+    // The howl rises and falls with the gusts.
+    l.windFilter.frequency.setTargetAtTime(260 + wind * 380 + 120 * Math.sin(time * 0.9), now, 0.4);
+    l.rain.gain.setTargetAtTime(rain * 0.2, now, 0.3);
+    l.hiss.gain.setTargetAtTime(hiss * 0.1, now, 0.3);
+  }
+
+  /** Thunder after a lightning flash `delay` seconds ago (sound is slower than light). */
+  thunder(delay: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const when = ctx.currentTime + delay;
+    this.burst(this.master, when, 0.25, 0.5, 'lowpass', 900, 0.7, 0.01);
+    this.burst(this.master, when + 0.05, 3.2, 0.7, 'lowpass', 160, 0.7, 0.25);
+    this.tone(this.master, when, 2.4, 0.35, 70, 32, 'sine');
+  }
+
   reload() {
     const ctx = this.ctx;
     if (!ctx) return;

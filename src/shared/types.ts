@@ -17,6 +17,10 @@ export interface Settings {
   target: number;
   /** Computer players added to the match (on top of the people). */
   bots: number;
+  /** Random weather events during rounds (off when left out). */
+  weather?: boolean;
+  /** Weather events may happen at the same time. */
+  overlap?: boolean;
 }
 
 /** One tick of player input. `zoom` is the requested scope level (0 off, 1 = 4x, 2 = 8x). */

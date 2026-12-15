@@ -20,11 +20,13 @@ export function aimDir(yaw: number, pitch: number): Vec3 {
   return { x: Math.sin(yaw) * c, y: Math.sin(pitch), z: -Math.cos(yaw) * c };
 }
 
-/** Exact constant-gravity step. */
-export function stepBullet(pos: Vec3, vel: Vec3, dt: number, g: number = RIFLE.gravity) {
+/** Exact step under constant gravity and an optional push (wind, horizontal). */
+export function stepBullet(pos: Vec3, vel: Vec3, dt: number, g: number = RIFLE.gravity, push?: Vec3) {
+  const ax = push?.x ?? 0, az = push?.z ?? 0, ay = (push?.y ?? 0) - g;
+  const h = 0.5 * dt * dt;
   return {
-    pos: { x: pos.x + vel.x * dt, y: pos.y + vel.y * dt - 0.5 * g * dt * dt, z: pos.z + vel.z * dt },
-    vel: { x: vel.x, y: vel.y - g * dt, z: vel.z },
+    pos: { x: pos.x + vel.x * dt + ax * h, y: pos.y + vel.y * dt + ay * h, z: pos.z + vel.z * dt + az * h },
+    vel: { x: vel.x + ax * dt, y: vel.y + ay * dt, z: vel.z + az * dt },
   };
 }
 

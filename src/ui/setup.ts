@@ -3,6 +3,7 @@
 import { DEFAULT_TARGET, MAX_BOTS, TARGET_SCORES } from '../shared/constants';
 import type { MapChoice, Settings } from '../shared/types';
 import { SkinPicker } from './skin-picker';
+import { ScopePicker } from './scope-picker';
 
 const MAPS: [MapChoice, string, string][] = [
   ['skyscrapers', 'Skyscrapers', 'Rooftops, beams and cranes. Long angles; the gaps are lethal.'],
@@ -26,11 +27,14 @@ export class SetupPanel {
   /** `offline`: no people to wait for, so at least one bot. */
   /** Everyone picks their own rifle skin here, host or not. */
   readonly skins: SkinPicker;
+  /** And their own scope. */
+  readonly scopes: ScopePicker;
 
-  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean, offline = false, skin = 'factory') {
+  constructor(parent: HTMLElement, host: boolean, hostName: string, dev: boolean, offline = false, skin = 'factory', scope = 'standard') {
     this.skins = new SkinPicker(skin);
+    this.scopes = new ScopePicker(scope);
     this.minBots = offline ? 1 : 0;
-    this.choice = { map: 'skyscrapers', target: DEFAULT_TARGET, bots: offline ? 1 : 0 };
+    this.choice = { map: 'skyscrapers', target: DEFAULT_TARGET, bots: offline ? 1 : 0, weather: true, overlap: false };
     this.players.className = 'setup-players';
     this.root.className = 'panel setup';
     this.root.setAttribute('aria-labelledby', 'setup-title');
@@ -43,7 +47,7 @@ export class SetupPanel {
       p.className = 'setup-wait';
       this.wait = p;
       this.setHostName(hostName);
-      this.root.append(p, this.players, this.skins.root);
+      this.root.append(p, this.players, this.skins.root, this.scopes.root);
       parent.append(this.root);
       return;
     }
@@ -115,13 +119,42 @@ export class SetupPanel {
     show();
     stepper.append(less, count, more);
     bots.append(legend3, stepper);
+    // Weather: random events on or off, and whether two can happen at once.
+    const weather = document.createElement('fieldset');
+    const legend4 = document.createElement('legend');
+    legend4.textContent = 'Weather';
+    const wbox = document.createElement('div');
+    wbox.className = 'weather-options';
+    const check = (id: string, text: string, hint: string, on: boolean, change: (v: boolean) => void) => {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = id;
+      input.checked = on;
+      input.onchange = () => change(input.checked);
+      const span = document.createElement('span');
+      span.textContent = text + ' ';
+      const small = document.createElement('small');
+      small.textContent = hint;
+      span.append(small);
+      label.append(input, span);
+      wbox.append(label);
+      return input;
+    };
+    let overlap: HTMLInputElement | null = null;
+    check('weather-on', 'Random weather events', 'Wind that pushes bullets; fog, rain, blizzards and sandstorms that hide players.', true, v => {
+      this.choice.weather = v;
+      if (overlap) overlap.disabled = !v;
+    });
+    overlap = check('weather-overlap', 'Events can overlap', 'Say, a gale in the fog.', false, v => { this.choice.overlap = v; });
+    weather.append(legend4, wbox);
     const start = document.createElement('button');
     start.type = 'button';
     start.className = 'button';
     start.id = 'start-match';
     start.textContent = 'Start match';
     start.onclick = () => this.onStart?.({ ...this.choice });
-    this.root.append(this.players, maps, score, bots, this.skins.root, start);
+    this.root.append(this.players, maps, score, bots, weather, this.skins.root, this.scopes.root, start);
     parent.append(this.root);
   }
 

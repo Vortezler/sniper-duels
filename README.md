@@ -1,6 +1,6 @@
 # Sniper Duels
 
-A first-person sniper free-for-all for [Game Hub](https://kumori1313.github.io/game-hub/), with computer players. Up to four people and as many bots as the host wants (up to 28), one bolt-action rifle each, seven maps, a dozen rifle skins. A head shot kills; two body or limb shots kill. The last player standing wins the round; first to 3, 5 or 10 rounds wins the match. Spawn points are random every round.
+A first-person sniper free-for-all for [Game Hub](https://kumori1313.github.io/game-hub/), with computer players. Up to four people and as many bots as the host wants (up to 28), one bolt-action rifle each, seven maps, a dozen rifle skins, seven scopes and random weather. A head shot kills; two body or limb shots kill. The last player standing wins the round; first to 3, 5 or 10 rounds wins the match. Spawn points are random every round.
 
 ![Skyscrapers](docs/screenshots/1-skyscrapers.png)
 
@@ -18,7 +18,26 @@ Bots play by the same rules and see only what a player could. Each one fights wh
 
 **With friends:** open **Sniper Duels lobbies** in Game Hub, create or join a lobby (up to four people), start the match, and everyone chooses **Open match**. The lobby creator picks the map, the winning score and how many bots join; their browser runs the match. Someone who leaves mid-match is out of it and the rest play on.
 
-Everyone picks their own **rifle skin** on the setup screen (or in the pause menu); the others see it on your rifle. It is remembered in your browser.
+Everyone picks their own **rifle skin** and **scope** on the setup screen (or in the pause menu); the others see your skin on your rifle. Both are remembered in your browser. The scopes:
+
+| Scope | Powers | Notes |
+| --- | --- | --- |
+| Standard | 4×, 8× | Duplex cross with drop marks. |
+| Mil-dot | 4×, 8× | Dotted cross, a dot every 5 milliradians (0.5 m at 100 m) for holding off into the wind; hollow-dot drop marks. |
+| Hunter 12× | 6×, 12× | Fine cross. Sees farthest, and its glint is the biggest. |
+| Reflex 2× | 2× | Red dot in wide glass. Never glints. |
+| Prism 3× | 3× | Amber chevron with drop ticks. Never glints. |
+| Thermal 4× | 4× | People show white-hot on a grey world, and fog, rain, snow and dust hardly hide them. |
+| Night vision 4× | 4× | Brightens everything, green and grainy: good on Moonlit Temple and in storms. |
+
+Scopes of 4× and more glint when they point at you; 2× and 3× never do.
+
+The host can turn on **random weather** (on by default) and allow events to overlap. Most rounds get one or two events, each lasting 30–55 s and fading in and out, chosen to suit the map:
+
+- **Heavy wind** (9–15 m/s, gusting) pushes bullets sideways: about 0.4 m at 100 m and 0.85 m at 150 m in a 12 m/s crosswind, so aim into it. The arrow at the top left shows where the wind blows relative to your view, and dust streaks blow with it.
+- **Fog** (visibility about 55 m), **rainstorm** (about 105 m, with lightning and thunder), **blizzard** (about 48 m) and **sandstorm** (about 62 m) hide players and scope glint, and the last three also bring wind. Bots cannot see through them either.
+
+When you are hit, a red arc around the middle of the screen points to the shooter for a couple of seconds.
 
 | Input | Action |
 | --- | --- |
@@ -27,15 +46,15 @@ Everyone picks their own **rifle skin** on the setup screen (or in the pause men
 | Shift | Crouch |
 | C | Slide (while running) |
 | Left click | Fire |
-| Right click | Scope: off → 4× → 8× |
+| Right click | Scope: each power of your scope, then off |
 | R | Reload |
-| Esc | Pause: sensitivity (separate for the scope), field of view, volume, full screen, rifle skin, leave |
+| Esc | Pause: sensitivity (separate for the scope), field of view, volume, full screen, rifle skin, scope, leave |
 
 The game goes full screen when you click to play (you can turn that off in the pause menu). In Chrome and Edge it also holds on to keys like Ctrl+W while full screen, so they cannot close the tab; inside Game Hub's frame the browser may not allow that, which is why crouch is on Shift rather than Ctrl.
 
 A slide is a quick burst of speed in a crouch: tap C while running. It lasts under a second, you can steer a little and jump out of it keeping the speed, and then it needs 1.6 s before the next one.
 
-The rifle fires an 800 m/s bullet (100 m in an eighth of a second) that drops under a game gravity stronger than real, so range still matters: about 0.4 m at 100 m and 0.9 m at 150 m. The scope's marks show where to hold for 100, 150 and 200 m. Scoped and standing still, shots are exact; hip fire, moving and jumping spread them. Each shot cycles the bolt for 1.3 s; the magazine holds 3 and takes 2.5 s to reload. A round lasts two minutes, plus 15 s for each player beyond two (at most four minutes); if time runs out, or the last players go down together, the round is replayed.
+The rifle fires an 800 m/s bullet (100 m in an eighth of a second) that drops under a game gravity stronger than real, so range still matters: about 0.4 m at 100 m and 0.9 m at 150 m. The scope's marks show where to hold for 100, 150 and 200 m. Scoped and standing still, shots are exact; hip fire, moving and jumping spread them. Each shot cycles the bolt for 1.3 s, and you stay in the scope while it cycles: the view kicks, shakes as the bolt is worked, and you hear the case land. The magazine holds 3 and takes 2.5 s to reload (which drops the scope). A round lasts two minutes, plus 15 s for each player beyond two (at most four minutes); if time runs out, or the last players go down together, the round is replayed.
 
 You can tell where the other player is from the glint of their scope when it points your way, the muzzle flash, a faint bullet trail, the shot's sound (delayed by distance), footsteps up close and the crack of a near miss. There are no name tags or outlines. On Jungle everyone wears a ghillie suit. When you are killed you watch your killer, then whoever is still alive.
 

@@ -236,6 +236,7 @@ function sky(top: number, bottom: number) {
 export interface MapScene {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
+  hemi: THREE.HemisphereLight;
   sky: THREE.Mesh;
   dispose(): void;
 }
@@ -248,7 +249,8 @@ export function buildMapScene(map: MapDef, scene: THREE.Scene, shadows = true): 
   scene.background = new THREE.Color(env.skyBottom);
   const skyMesh = sky(env.skyTop, env.skyBottom);
   group.add(skyMesh);
-  group.add(new THREE.HemisphereLight(env.ambient, env.ambientGround, env.ambientIntensity));
+  const hemi = new THREE.HemisphereLight(env.ambient, env.ambientGround, env.ambientIntensity);
+  group.add(hemi);
   const sun = new THREE.DirectionalLight(env.sunColor, env.sunIntensity);
   const d = new THREE.Vector3(env.sun.x, env.sun.y, env.sun.z).normalize();
   sun.userData.dir = d;
@@ -277,7 +279,7 @@ export function buildMapScene(map: MapDef, scene: THREE.Scene, shadows = true): 
   }
   scene.add(group);
   return {
-    group, sun, sky: skyMesh,
+    group, sun, hemi, sky: skyMesh,
     dispose() {
       scene.remove(group);
       group.traverse(o => {
