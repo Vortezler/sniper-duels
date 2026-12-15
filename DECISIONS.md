@@ -137,3 +137,11 @@ Asked for: more maps, each different from the others, and gun skins.
 - **Bot route searches** now stop after working out 400 unbuilt spots, keeping what they built. A bot's first route across Rail Yard's unbuilt ground took 96 ms in one countdown tick; now no tick goes over about 13 ms.
 - **Rifle skins** (`src/render/skins.ts`): 13 including the original. Each repaints the rifle's own texture with a pattern computed in the shader from the model's position (so it sticks to the rifle), keeping the texture's light and dark detail. Several glow. Metalness stays low because the scene has no reflection map, and metal there only darkens.
 - **Skins are seen by everyone.** A guest sends its skin with its commands and the host sends every slot's skin in snapshots; bots get a spread of skins. The skin is a cosmetic choice, saved in the browser; it changes nothing about the rifle.
+
+## Faster bullets (after the plan)
+
+The plan's 300 m/s bullet took half a second to cross 150 m and felt sluggish ("slower than my grandma").
+
+- **800 m/s**, close to a real rifle bullet. Bullet gravity rises from 9.81 to **50 m/s²** so drop still matters on these maps: 0.39 m at 100 m, 0.88 m at 150 m (the old bullet dropped 1.23 m at 150 m). Drop marks moved to 100, 150 and 200 m, and the scope labels only marks with room for them. Bullets expire after 1.2 s.
+- **Hit test fix.** The simulation skipped players more than 6 m from the middle of a bullet's path for the tick. That was safe at 4.7 m a tick but not at 12.5 m: a player near either end of a tick's path could be skipped. The cut-off is now half the path's length plus 2.5 m, with a test at distances either side of whole ticks.
+- **Bots: tracking lag.** With a short flight time the bots' deliberately imperfect lead (75% of the target's movement) hardly mattered, and they killed a player strafing between shots 12/12 at 40 m, 9/12 at 80 m and 5/12 at 120 m. They now aim where a moving player was 0.035 s + 1.6 ms per metre ago, as a person reacting to movement does. Measured again: a still player is killed in a median of 8–10 s at 40–120 m; a strafing player is killed 4/12, 0/12 and 1/12 (before the faster bullet: 6/12, 1/12, 0/12).

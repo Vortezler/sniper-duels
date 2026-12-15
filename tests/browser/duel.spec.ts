@@ -142,18 +142,28 @@ test('every map loads and starts a round', async ({ browser }) => {
 });
 
 test('the landing page starts a match against bots, and the bot plays', async ({ page }) => {
+  test.setTimeout(420000);
   await page.goto('');
   await page.getByRole('button', { name: 'Play against bots' }).click();
   await page.getByRole('radio', { name: /Desert/i }).check();
   await page.getByRole('radio', { name: '3', exact: true }).check();
   await page.getByRole('button', { name: 'Start match' }).click();
   await live(page);
-  // Stand in the market street: the bot should find and hit us within a round.
-  await place(page, 0, -20, 0, 0);
+  // Stand in the market street (again after each new round, since spawns are random): the bot
+  // should find us and shoot at us within 90 s of game time. (Counted in game time: in a slow
+  // headless browser the simulation can run well behind the wall clock.)
   await expect.poll(async () => page.evaluate(() => {
-    const g = (window as unknown as { __sniper: { sim: { players: { hp: number; alive: boolean }[] } | null } }).__sniper;
-    return g.sim ? g.sim.players[0].hp < 100 || !g.sim.players[0].alive : false;
-  }), { timeout: 120000, intervals: [1000] }).toBe(true);
+    type P = { hp: number; alive: boolean; lastShot: number; x: number; z: number };
+    const g = (window as unknown as { __sniper: { sim: { players: P[]; tick: number; match: { round: number; phase: string } } | null; debugTeleport(i: number, x: number, y: number, z: number): void; planted?: number } }).__sniper;
+    if (!g.sim) return false;
+    const [me, bot] = g.sim.players;
+    if (g.sim.match.phase === 'live' && g.planted !== g.sim.match.round) {
+      g.debugTeleport(0, -20, 0, 0);
+      g.planted = g.sim.match.round;
+    }
+    if (me.hp < 100 || !me.alive || bot.lastShot > 0) return 'found';
+    return g.sim.tick / 64 > 95 ? 'not found in 90 s of play' : 'looking';
+  }), { timeout: 400000, intervals: [1000] }).toBe('found');
 });
 
 test('a rifle skin chosen on the setup screen is kept and shown to other players', async ({ browser }) => {

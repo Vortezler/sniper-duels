@@ -48,7 +48,7 @@ function trial(range: number, mode: 'still' | 'strafe' | 'crouch') {
   return { kill: !sim.players[0].alive ? sim.time - start : null, firstShot, shots };
 }
 
-// `npx tsx scripts/bot-duel.ts --maps` skips the range trials; add map names to pick maps.
+// `npx tsx scripts/bot-duel.ts --maps` skips the range trials, `--trials` the map walks; add map names to pick maps.
 const argv = (globalThis as unknown as { process: { argv: string[] } }).process.argv.slice(2);
 const mapsOnly = argv.includes('--maps');
 const pick = MAP_ROTATION.filter(m => argv.includes(m));
@@ -65,7 +65,7 @@ for (const mode of mapsOnly ? [] : ['still', 'strafe', 'crouch'] as const) {
 
 // Walking the real maps: the bot alone for 90 s of a round, six times per map; does it move,
 // reach spots and stay on the map? The human crouches at their spawn.
-for (const map of pick.length ? pick : MAP_ROTATION) {
+for (const map of argv.includes('--trials') ? [] : pick.length ? pick : MAP_ROTATION) {
   let falls = 0, spots = 0, walked = 0, found = 0, worst = 0;
   for (let run = 0; run < 6; run++) {
     const sim = new Sim({ settings: { map, target: 10, bots: 0 }, names: ['Human', 'Bot'] });

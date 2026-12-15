@@ -62,7 +62,21 @@ describe('damage', () => {
     expect(sim.match.phase).toBe('result');
     const death = sim.events.find(e => e.kind === 'death');
     expect(death && death.kind === 'death' && death.cause).toBe('head');
-    expect(death && death.kind === 'death' && death.path.length).toBeGreaterThan(10);
+    expect(death && death.kind === 'death' && death.path.length).toBeGreaterThan(5);
+  });
+
+  it('hits at every distance, even where a target sits near the end of a tick of flight', () => {
+    // A bullet covers muzzleVelocity / 64 m a tick; test distances on both sides of whole ticks.
+    const step = RIFLE.muzzleVelocity / TICK_RATE;
+    for (const d of [step - 0.3, step, step + 0.2, 2 * step - 0.2, 2 * step + 0.3, 3 * step + 0.1]) {
+      const sim = live();
+      put(sim, 0, -40, 40);
+      put(sim, 1, -40 + d, 40);
+      shoot(sim, 0, 1.15);
+      run(sim, 0.3);
+      expect(sim.players[1].hp, `at ${d.toFixed(1)} m`).toBe(50);
+      sim.free();
+    }
   });
 
   it('body takes two, limbs included', () => {
@@ -172,16 +186,17 @@ describe('rifle timing', () => {
 });
 
 describe('lag compensation', () => {
-  // The guest fires at the host, who steps 2 m aside 16 ticks later, about 5 ticks before
-  // the bullet arrives. A 12-tick (190 ms) rewind still sees the host where the guest aimed.
+  // The guest fires at the host 100 m away, who steps 2 m aside 3 ticks later, about 5 ticks
+  // before the bullet arrives. A 12-tick (190 ms) rewind still sees the host where the guest aimed.
   function duel(rewind: number) {
     const sim = live();
     put(sim, 0, 50, 40);
     put(sim, 1, -50, 40);
+    run(sim, 0.3); // so the rewind finds the host standing here, not at its spawn
     const aim = aimAt(sim, 1, 1.62);
     sim.rewind[1] = rewind;
     sim.step([null, cmd(aim.yaw, aim.pitch, { fire: { id: 1, ...aim } })]);
-    run(sim, 16 * DT);
+    run(sim, 3 * DT);
     const host = sim.players[0];
     host.z += 2;
     sim.physics.place(host.body, host);

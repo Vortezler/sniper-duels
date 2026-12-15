@@ -328,9 +328,11 @@ export class Sim {
         for (let i = 0; i < this.players.length; i++) {
           if (i === b.owner || !this.players[i].alive) continue;
           const pose = this.poseAt(i, b.rewind);
-          // Cheap reject: the segment passes far from this player.
+          // Cheap reject: the segment passes far from this player (within half its length
+          // plus 2.5 m of its middle covers every point on it).
           const mx = (b.pos.x + next.pos.x) / 2 - pose.x, mz = (b.pos.z + next.pos.z) / 2 - pose.z;
-          if (mx * mx + mz * mz > 36) continue;
+          const reach = Math.hypot(next.pos.x - b.pos.x, next.pos.z - b.pos.z) / 2 + 2.5;
+          if (mx * mx + mz * mz > reach * reach) continue;
           const h = segmentHit(b.pos, next.pos, hitboxes(pose));
           if (h && (!hit || h.t < hit.t)) { hit = h; target = i; }
         }

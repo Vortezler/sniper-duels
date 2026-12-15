@@ -40,6 +40,12 @@ export const BOT = {
   headChance: 0.3,
   /** How much of the target's movement it leads (1 = perfect). */
   lead: 0.75,
+  /**
+   * Tracking lag: it aims where a moving target was this long ago (seconds, plus a little
+   * per metre), as a person reacting to movement does. With fast bullets the lead error alone
+   * hardly matters, so this is what makes strafing between shots pay off.
+   */
+  trackLag: [0.035, 0.0016] as const,
   /** Extra aim error after each of its own shots. */
   kick: 1.1 * DEG,
   /** Seconds spent at a firing spot before moving on. */
@@ -543,7 +549,8 @@ export class Bot {
     let point = this.head ? pts.head : pts.chest;
     const d = Math.hypot(point.x - eye.x, point.y - eye.y, point.z - eye.z);
     const flight = d / RIFLE.muzzleVelocity;
-    point = { x: point.x + this.targetVel.x * flight * BOT.lead, y: point.y, z: point.z + this.targetVel.z * flight * BOT.lead };
+    const ahead = flight * BOT.lead - (BOT.trackLag[0] + BOT.trackLag[1] * d);
+    point = { x: point.x + this.targetVel.x * ahead, y: point.y, z: point.z + this.targetVel.z * ahead };
     const dx = point.x - eye.x, dz = point.z - eye.z, dy = point.y - eye.y;
     const flat = Math.hypot(dx, dz);
     const idealYaw = Math.atan2(dx, -dz);

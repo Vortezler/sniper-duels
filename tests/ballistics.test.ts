@@ -23,9 +23,9 @@ function fly(distance: number, pitch = 0) {
 
 describe('ballistics', () => {
   it.each([
-    [50, 0.1667, 0.1363],
-    [100, 0.3333, 0.545],
-    [150, 0.5, 1.226],
+    [100, 0.125, 0.3906],
+    [150, 0.1875, 0.8789],
+    [200, 0.25, 1.5625],
   ])('drops and travels as expected at %i m', (distance, time, drop) => {
     const analytic = levelShot(distance);
     expect(analytic.time).toBeCloseTo(time, 3);

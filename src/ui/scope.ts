@@ -57,13 +57,19 @@ export class ScopeOverlay {
     // Drop marks.
     g.font = '11px system-ui, sans-serif';
     g.textBaseline = 'middle';
-    for (const d of RIFLE.dropMarks) {
+    // Marks for every distance; labels only where there is room (at 4× the near marks sit
+    // close together), keeping the farthest.
+    let lastLabel = Infinity;
+    for (const d of [...RIFLE.dropMarks].reverse()) {
       const y = cy + dropMarkOffset(d, fov, height);
-      const w = d === 100 ? 22 : 14;
+      const w = d === RIFLE.dropMarks[0] ? 22 : 14;
       g.fillRect(cx - w / 2, y - 0.75, w, 1.5);
-      g.fillStyle = 'rgba(10,10,10,0.9)';
-      g.fillText(String(d), cx + w / 2 + 4, y);
-      g.fillStyle = '#050505';
+      if (lastLabel - y >= 12 && y - cy >= 8) {
+        g.fillStyle = 'rgba(10,10,10,0.9)';
+        g.fillText(String(d), cx + w / 2 + 4, y);
+        g.fillStyle = '#050505';
+        lastLabel = y;
+      }
     }
     g.fillText(`${RIFLE.zooms[zoom]}×`, cx + r * 0.62, cy + r * 0.62);
   }

@@ -42,8 +42,14 @@ export const SLIDE = {
 } as const;
 
 export const RIFLE = {
-  muzzleVelocity: 300,
-  gravity: 9.81,
+  /** Close to a real rifle bullet (was 300 m/s, which felt sluggish). */
+  muzzleVelocity: 800,
+  /**
+   * Bullet gravity is much stronger than real (9.81) so drop still matters at 100–200 m:
+   * about 0.9 m at 150 m, close to the old 300 m/s bullet's 1.2 m, but it gets there in a
+   * fifth of a second instead of half.
+   */
+  gravity: 50,
   boltCycle: 1.3,
   magazine: 3,
   reload: 2.5,
@@ -55,10 +61,10 @@ export const RIFLE = {
   airSpread: 6 * DEG,
   /** Below this horizontal speed a scoped player counts as still. */
   stillSpeed: 0.4,
-  /** Bullets expire after this long (about 750 m of flight). */
-  lifetime: 2.5,
+  /** Bullets expire after this long (about 960 m of flight). */
+  lifetime: 1.2,
   /** Drop marks on the scope reticle. */
-  dropMarks: [50, 100, 150] as const,
+  dropMarks: [100, 150, 200] as const,
 } as const;
 
 export const DAMAGE = { head: 100, body: 50 } as const;
